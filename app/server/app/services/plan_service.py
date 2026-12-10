@@ -1179,6 +1179,23 @@ def archive_plan(plan_id: str) -> Optional[MigrationPlan]:
     if not p or p["status"] != "completed":
         conn.close()
         return None
+    # Release each table's source in the engine so it can be migrated again.
+    # Best-effort: the plan is archived either way, and a pipeline the engine
+    # could not archive stays completed (and keeps blocking its source).
+    engine_url = _get_engine_url()
+    tables = _fetchall(conn,
+        "SELECT pipeline_id FROM plan_tables "
+        "WHERE plan_id=? AND pipeline_id IS NOT NULL AND pipeline_id != ''",
+        (plan_id,))
+    for t in tables:
+        try:
+            resp = engine_client.post(
+                f"{engine_url}/api/pipeline/{t['pipeline_id']}/archive", timeout=10.0)
+            if resp.status_code not in (200, 201):
+                log.warning("Engine did not archive pipeline %s: %s %s",
+                            t["pipeline_id"], resp.status_code, resp.text[:200])
+        except httpx.RequestError as e:
+            log.warning("Engine unreachable archiving pipeline %s: %s", t["pipeline_id"], e)
     _run_sql(conn, "UPDATE migration_plans SET archived=1 WHERE id=?", (plan_id,))
     _commit(conn)
     conn.close()
