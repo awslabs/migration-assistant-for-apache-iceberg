@@ -94,7 +94,7 @@ class EngineActionError(Exception):
 _PAUSE_OK = lambda s: s not in (None, "running")                       # noqa: E731
 _RESUME_OK = lambda s: s not in (None, "paused")                       # noqa: E731
 _CANCEL_OK = lambda s: s in ("cancelled", "completed", "failed", "deleted")  # noqa: E731
-_DELETE_OK = lambda s: s in ("deleted", "completed")                   # noqa: E731
+_DELETE_OK = lambda s: s == "deleted"                                  # noqa: E731
 
 
 def _engine_status(engine_url: str, pid: str) -> Optional[str]:
@@ -141,6 +141,22 @@ def _engine_action(engine_url: str, pid: str, action: str) -> tuple[Optional[str
         return "deleted", ""
     err = "" if resp.status_code in (200, 201) else (resp.text or "")[:200]
     return _engine_status(engine_url, pid), err
+
+
+def _delete_engine_pipeline(engine_url: str, pid: str) -> tuple[Optional[str], str]:
+    """Remove a pipeline from the engine so it stops blocking its source.
+
+    Cancels it first (the engine only deletes inactive pipelines). A completed
+    pipeline cannot be cancelled or deleted, so it is archived first, which the
+    engine does accept for deletion. Returns the same (status, error) as
+    _engine_action; "deleted" means the engine no longer has the pipeline.
+    """
+    status, err = _engine_action(engine_url, pid, "cancel")
+    if status == "completed":
+        status, err = _engine_action(engine_url, pid, "archive")
+        if status != "archived":
+            return status, err
+    return _engine_action(engine_url, pid, "delete")
 
 
 def _failure_text(label: str, status: Optional[str], err: str) -> str:
@@ -519,11 +535,9 @@ def remove_table_from_plan(plan_id: str, source_db: str, source_table: str) -> O
     t = _fetchone(conn, "SELECT pipeline_id FROM plan_tables WHERE plan_id=? AND source_database=? AND source_table=?",
                   (plan_id, source_db, source_table))
     # Delete the pipeline in the engine. The plan_tables row is only removed once
-    # the engine confirms the pipeline is gone (or completed, so nothing runs).
+    # the engine confirms the pipeline is gone.
     if t and t.get("pipeline_id"):
-        engine_url = _get_engine_url()
-        _engine_action(engine_url, t["pipeline_id"], "cancel")
-        status, err = _engine_action(engine_url, t["pipeline_id"], "delete")
+        status, err = _delete_engine_pipeline(_get_engine_url(), t["pipeline_id"])
         if not _DELETE_OK(status):
             conn.close()
             raise EngineActionError("Remove not confirmed: " + _failure_text(
@@ -1179,6 +1193,23 @@ def archive_plan(plan_id: str) -> Optional[MigrationPlan]:
     if not p or p["status"] != "completed":
         conn.close()
         return None
+    # Release each table's source in the engine so it can be migrated again.
+    # Best-effort: the plan is archived either way, and a pipeline the engine
+    # could not archive stays completed (and keeps blocking its source).
+    engine_url = _get_engine_url()
+    tables = _fetchall(conn,
+        "SELECT pipeline_id FROM plan_tables "
+        "WHERE plan_id=? AND pipeline_id IS NOT NULL AND pipeline_id != ''",
+        (plan_id,))
+    for t in tables:
+        try:
+            resp = engine_client.post(
+                f"{engine_url}/api/pipeline/{t['pipeline_id']}/archive", timeout=10.0)
+            if resp.status_code not in (200, 201):
+                log.warning("Engine did not archive pipeline %s: %s %s",
+                            t["pipeline_id"], resp.status_code, resp.text[:200])
+        except httpx.RequestError as e:
+            log.warning("Engine unreachable archiving pipeline %s: %s", t["pipeline_id"], e)
     _run_sql(conn, "UPDATE migration_plans SET archived=1 WHERE id=?", (plan_id,))
     _commit(conn)
     conn.close()
@@ -1528,10 +1559,10 @@ def retry_table(plan_id: str, source_db: str, source_table: str) -> Optional[Mig
 def delete_plan(plan_id: str) -> bool:
     """Delete a plan and clean up its pipelines in the engine.
 
-    Nothing is deleted unless the engine confirms every pipeline is gone (or
-    already completed, which leaves nothing running). Otherwise
-    EngineActionError lists the pipelines that are still active, so deleting
-    the plan cannot orphan running work.
+    Nothing is deleted unless the engine confirms every pipeline is gone.
+    Completed pipelines are archived and then deleted, so they do not keep
+    blocking their source. Otherwise EngineActionError lists the pipelines that
+    could not be removed, so deleting the plan cannot orphan running work.
     """
     conn = get_conn()
     p = _fetchone(conn, "SELECT id FROM migration_plans WHERE id=?", (plan_id,))
@@ -1544,9 +1575,7 @@ def delete_plan(plan_id: str) -> bool:
     failures, done = [], 0
     for t in tables:
         pid = t["pipeline_id"]
-        # Cancel first (delete is only allowed once a pipeline is inactive).
-        _engine_action(engine_url, pid, "cancel")
-        status, err = _engine_action(engine_url, pid, "delete")
+        status, err = _delete_engine_pipeline(engine_url, pid)
         if _DELETE_OK(status):
             done += 1
         else:
