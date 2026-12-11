@@ -39,6 +39,9 @@ class PipelineRepo:
         # Uniqueness check
         existing = self.exists(
             src["database"], src["table_name"], src["aws_account_id"])
+        if existing and existing.get("status") in status_guard.REPLACEABLE_STATUSES:
+            status_guard.discard_replaceable(self, existing)
+            existing = None
         if existing:
             raise ValueError(
                 f"Pipeline already exists for "
