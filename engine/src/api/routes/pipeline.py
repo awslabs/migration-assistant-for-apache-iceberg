@@ -298,19 +298,41 @@ def cancel_pipeline(pipeline_id: str):
         raise HTTPException(500, f"Failed to cancel pipeline: {e}")
 
 
+@router.post("/{pipeline_id}/archive")
+@with_pipeline_lock
+def archive_pipeline(pipeline_id: str):
+    """Mark a completed pipeline as archived (its plan was archived).
+
+    An archived pipeline stays on record but no longer blocks creating a new
+    pipeline for the same source. Idempotent for already-archived pipelines.
+    """
+    p = repo.get(pipeline_id)
+    if not p:
+        raise HTTPException(404, "Pipeline not found")
+    if p["status"] == "archived":
+        return p
+    if p["status"] != "completed":
+        raise HTTPException(
+            400, f"Cannot archive pipeline in '{p['status']}' status. "
+                 "Only completed pipelines can be archived.")
+    log.info("Archiving pipeline %s: %s.%s", pipeline_id[:8],
+             p["source_database"], p["source_table"])
+    return repo.update_status(pipeline_id, "archived", force=True)
+
+
 @router.delete("/{pipeline_id}")
 @with_pipeline_lock
 def delete_pipeline(pipeline_id: str):
-    """Delete a pipeline record. Only allowed for failed or cancelled pipelines."""
+    """Delete a pipeline record. Only allowed for failed, cancelled, archived or pending pipelines."""
     from ...tracking import TrackingManager
 
     p = repo.get(pipeline_id)
     if not p:
         raise HTTPException(404, "Pipeline not found")
-    if p["status"] not in ("failed", "cancelled", "pending"):
+    if p["status"] not in ("failed", "cancelled", "pending", "archived"):
         raise HTTPException(
             400, f"Cannot delete pipeline in '{p['status']}' status. "
-                 "Only failed, cancelled, or pending pipelines can be deleted.")
+                 "Only failed, cancelled, archived, or pending pipelines can be deleted.")
 
     # Destroy the S3 event tracker if one exists
     source_location = p.get("source_location", "")
