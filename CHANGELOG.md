@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Fixed
+
+- A table can be migrated again after its plan is cancelled, fails or is archived. Before, the old pipeline kept blocking its source, and creating a new pipeline for the same table failed with "Pipeline already exists". Archiving a completed plan now archives its pipelines in the engine.
+- Deleting a plan, or removing a table from a plan, now removes completed pipelines from the engine. Before, the plan was deleted but its completed pipeline stayed behind and blocked the table.
+
 ## [0.1.1] - 2026-11-22
 
 ### Added
