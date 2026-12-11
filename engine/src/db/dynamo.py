@@ -88,6 +88,9 @@ class PipelineRepo:
         ip = spec_dict.get("iceberg_properties", {})
 
         existing = self.exists(src["database"], src["table_name"], src["aws_account_id"])
+        if existing and existing.get("status") in status_guard.REPLACEABLE_STATUSES:
+            status_guard.discard_replaceable(self, existing)
+            existing = None
         if existing:
             raise ValueError(
                 f"Pipeline already exists for "
@@ -206,10 +209,12 @@ class PipelineRepo:
 
         conditions = []
         if not force:
+            terminal = sorted(status_guard.TERMINAL_STATUSES)
+            placeholders = ", ".join(f":term{i}" for i in range(len(terminal)))
             conditions.append(
-                "(attribute_not_exists(#s) OR NOT (#s IN (:term0, :term1)))")
-            expr_values[":term0"], expr_values[":term1"] = sorted(
-                status_guard.TERMINAL_STATUSES)
+                f"(attribute_not_exists(#s) OR NOT (#s IN ({placeholders})))")
+            for i, term in enumerate(terminal):
+                expr_values[f":term{i}"] = term
         if expected:
             conditions.append("#s = :expected")
             expr_values[":expected"] = expected
