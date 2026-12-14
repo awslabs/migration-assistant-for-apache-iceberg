@@ -21,12 +21,6 @@ import { useAuth } from '@/hooks/use-auth'
 import { useTranslation } from 'react-i18next'
 import { api } from '@/lib/api'
 
-/**
- * Target table naming prefix for Iceberg-on-S3 migrations.
- * Configurable via VITE_TARGET_TABLE_PREFIX env var.
- * Default: "ima__" (prefix) — target becomes "ima__<source_table>"
- */
-const TARGET_TABLE_PREFIX = import.meta.env.VITE_TARGET_TABLE_PREFIX || 'ima__'
 
 const fmtBadge: Record<string, 'default'|'secondary'|'outline'|'success'|'warning'> = {
   csv:'outline', avro:'secondary', parquet:'default', json:'outline', orc:'outline', hudi:'warning', delta:'secondary', iceberg:'success'}
@@ -184,9 +178,7 @@ export function InventoryPage() {
       const batch = toAdd.map(({db,tbl,migType})=>({
         source_database:db, source_table:tbl,
         target_database: plan.target_database || db,
-        target_table: plan.target_prefix
-          ? `${plan.target_prefix}${tbl}`
-          : plan.target === 's3_tables' ? tbl : `${TARGET_TABLE_PREFIX}${tbl}`,
+        target_table: `${plan.target_prefix || ''}${tbl}`,
         migration_type: migType,
       }))
       addTablesBatch.mutateAsync({planId:targetPlan,tables:batch})

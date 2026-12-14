@@ -9,11 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- A plan can set its own target database, target table prefix and, for Iceberg on S3 plans, target S3 path. Tables added to the plan use these values, so different plans can migrate to different destinations. Empty fields keep the old behavior. The values apply to tables added after you set them; existing tables keep their targets.
+- A plan can set its own target database, target table prefix and, for Iceberg on S3 plans, target S3 path. Tables added to the plan use these values, so different plans can migrate to different destinations. Empty fields use the defaults: the source database, no prefix, and a path next to the source data. The values apply to tables added after you set them; existing tables keep their targets.
 
 ### Changed
 
-- The target table prefix is now a plan field instead of the `APP_TARGET_PREFIX` setting, which is removed. Plans without a prefix still default to `ima__` for Iceberg on S3.
+- The target table prefix is now a plan field instead of the `APP_TARGET_PREFIX` setting, which is removed. There is no default prefix: Iceberg on S3 targets no longer get `ima__` unless the plan sets it.
+- For Iceberg on S3, a pipeline fails with a detailed error if the source and target database are the same and the plan has no target table prefix. Plans that relied on the old `ima__` default must now set it on the plan.
 
 ### Fixed
 

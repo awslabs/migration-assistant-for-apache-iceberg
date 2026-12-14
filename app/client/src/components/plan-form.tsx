@@ -161,7 +161,7 @@ export function PlanForm({ initial, onSubmit, onCancel, isPending, submitLabel }
           <div className="space-y-1">
             <label className="text-xs font-medium">{t('form.labels.target_prefix')}</label>
             <Input value={targetPrefix} onChange={e => setTargetPrefix(e.target.value)}
-              pattern="[A-Za-z0-9_]*" placeholder="ima__" className="font-mono text-xs" />
+              pattern="[A-Za-z0-9_]*" placeholder="" className="font-mono text-xs" />
           </div>
         </div>
         {target === 's3_iceberg' && (

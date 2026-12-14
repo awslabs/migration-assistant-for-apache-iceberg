@@ -823,10 +823,11 @@ def _build_spec(t: dict, plan: dict) -> dict:
     return spec
 
 
-def _validate_spec(spec: dict, table_row: dict) -> str | None:
+def _validate_spec(spec: dict, table_row: dict, plan: dict | None = None) -> str | None:
     """Validate a spec before submission to the engine.
 
-    Returns an error message string if invalid, or None if OK.
+    Returns an error message string if invalid, or None if OK. ``plan`` is the
+    plan row; it supplies plan-level settings such as ``target_prefix``.
     """
     src = spec.get("source", {})
     tgt = spec.get("target", {})
@@ -857,6 +858,18 @@ def _validate_spec(spec: dict, table_row: dict) -> str | None:
     # S3 Iceberg requires a target location
     if tgt.get("type") == "s3_iceberg" and not tgt.get("location"):
         return "Iceberg on S3 target requires a location."
+
+    # Iceberg on S3: a target in the same database as the source needs a table
+    # prefix, otherwise the target table would collide with the source table.
+    if (tgt.get("type") == "s3_iceberg"
+            and str(src.get("database", "")).lower() == str(tgt.get("database", "")).lower()
+            and not ((plan or {}).get("target_prefix") or "").strip()):
+        return (
+            f"Source and target are both in database '{tgt.get('database')}', "
+            f"so the plan must set a target table prefix. Without one, the target "
+            f"table '{tgt.get('table_name')}' would clash with the source table "
+            f"'{src.get('table_name')}'. Set a target table prefix on the plan, "
+            f"or set a different target database, then submit again.")
 
     # Strategy type must be valid
     valid_types = ("rewrite", "incremental", "morph", "add_files", "s3tables_managed")
@@ -898,7 +911,7 @@ def execute_plan(plan_id: str) -> Optional[MigrationPlan]:
     """Execute a staged plan: submit specs to the engine, capture pipeline IDs."""
 
     conn = get_conn()
-    p = _fetchone(conn, "SELECT id, status, target, table_bucket_arn, execution_engine, target_location FROM migration_plans WHERE id=?", (plan_id,))
+    p = _fetchone(conn, "SELECT id, status, target, table_bucket_arn, execution_engine, target_location, target_prefix FROM migration_plans WHERE id=?", (plan_id,))
     if not p or p["status"] not in ("staged",):
         conn.close()
         return None
@@ -912,7 +925,7 @@ def execute_plan(plan_id: str) -> Optional[MigrationPlan]:
         spec = _build_spec(t, p)
 
         # Pre-submission validation: catch fatal gaps before sending to the engine
-        validation_err = _validate_spec(spec, t)
+        validation_err = _validate_spec(spec, t, p)
         if validation_err:
             err = f"{t['source_database']}.{t['source_table']}: {validation_err}"
             errors.append(err)
@@ -1319,7 +1332,7 @@ def resume_plan(plan_id: str) -> Optional[MigrationPlan]:
                 continue
         # Pipeline doesn't exist — re-submit the spec
         spec = _build_spec(t, p)
-        validation_err = _validate_spec(spec, t)
+        validation_err = _validate_spec(spec, t, p)
         if validation_err:
             failures.append(f"{label}: {validation_err}")
             continue
@@ -1525,10 +1538,10 @@ def retry_table(plan_id: str, source_db: str, source_table: str) -> Optional[Mig
     full_t = _fetchone(conn,
         "SELECT * FROM plan_tables WHERE plan_id=? AND source_database=? AND source_table=?",
         (plan_id, source_db, source_table))
-    p = _fetchone(conn, "SELECT target, table_bucket_arn, execution_engine, target_location FROM migration_plans WHERE id=?", (plan_id,))
+    p = _fetchone(conn, "SELECT target, table_bucket_arn, execution_engine, target_location, target_prefix FROM migration_plans WHERE id=?", (plan_id,))
 
     spec = _build_spec(full_t, p)
-    validation_err = _validate_spec(spec, full_t)
+    validation_err = _validate_spec(spec, full_t, p)
     if validation_err:
         _run_sql(conn,
             "UPDATE plan_tables SET status='failed', error_message=? "

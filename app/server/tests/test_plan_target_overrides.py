@@ -95,3 +95,39 @@ class TestSpecLocation:
         from app.services.plan_service import _build_spec
         spec = _build_spec(self._row(), {"target": "s3_tables", "target_location": "s3://bkt/wh"})
         assert "location" not in spec["target"]
+
+
+class TestSameDatabaseRequiresPrefix:
+    def _spec(self, target="s3_iceberg", tgt_db="srcdb"):
+        from app.services.plan_service import _build_spec
+        row = {"source_database": "srcdb", "source_table": "orders", "target_database": tgt_db,
+               "target_table": "orders", "migration_type": "rewrite",
+               "source_format": "parquet", "source_location": "s3://b/orders/"}
+        plan = {"target": target, "table_bucket_arn": "arn:aws:s3tables:us-east-1:1:bucket/b"}
+        return _build_spec(row, plan), row
+
+    def test_same_database_without_prefix_fails_with_detail(self):
+        from app.services.plan_service import _validate_spec
+        spec, row = self._spec()
+        err = _validate_spec(spec, row, {"target_prefix": ""})
+        assert "srcdb" in err and "target table prefix" in err and "orders" in err
+
+    def test_missing_plan_counts_as_no_prefix(self):
+        from app.services.plan_service import _validate_spec
+        spec, row = self._spec()
+        assert "target table prefix" in _validate_spec(spec, row)
+
+    def test_same_database_with_prefix_passes(self):
+        from app.services.plan_service import _validate_spec
+        spec, row = self._spec()
+        assert _validate_spec(spec, row, {"target_prefix": "ima__"}) is None
+
+    def test_different_database_without_prefix_passes(self):
+        from app.services.plan_service import _validate_spec
+        spec, row = self._spec(tgt_db="other")
+        assert _validate_spec(spec, row, {"target_prefix": ""}) is None
+
+    def test_s3_tables_is_not_affected(self):
+        from app.services.plan_service import _validate_spec
+        spec, row = self._spec(target="s3_tables")
+        assert _validate_spec(spec, row, {"target_prefix": ""}) is None
