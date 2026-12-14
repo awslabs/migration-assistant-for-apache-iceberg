@@ -182,8 +182,11 @@ export function InventoryPage() {
     if(toAdd.length>0){
       setAddingToPlan(true)
       const batch = toAdd.map(({db,tbl,migType})=>({
-        source_database:db, source_table:tbl, target_database:db,
-        target_table: plan.target === 's3_tables' ? tbl : `${TARGET_TABLE_PREFIX}${tbl}`,
+        source_database:db, source_table:tbl,
+        target_database: plan.target_database || db,
+        target_table: plan.target_prefix
+          ? `${plan.target_prefix}${tbl}`
+          : plan.target === 's3_tables' ? tbl : `${TARGET_TABLE_PREFIX}${tbl}`,
         migration_type: migType,
       }))
       addTablesBatch.mutateAsync({planId:targetPlan,tables:batch})

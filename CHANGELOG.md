@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added
+
+- A plan can set its own target database, target table prefix and, for Iceberg on S3 plans, target S3 path. Tables added to the plan use these values, so different plans can migrate to different destinations. Empty fields keep the old behavior. The values apply to tables added after you set them; existing tables keep their targets.
+
+### Changed
+
+- The target table prefix is now a plan field instead of the `APP_TARGET_PREFIX` setting, which is removed. Plans without a prefix still default to `ima__` for Iceberg on S3.
+
 ### Fixed
 
 - A table can be migrated again after its plan is cancelled, fails or is archived. Before, the old pipeline kept blocking its source, and creating a new pipeline for the same table failed with "Pipeline already exists". Archiving a completed plan now archives its pipelines in the engine.

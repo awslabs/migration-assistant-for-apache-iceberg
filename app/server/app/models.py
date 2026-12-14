@@ -7,7 +7,12 @@ from datetime import datetime
 from enum import Enum
 from typing import Optional
 
-from pydantic import BaseModel, Field
+import re
+
+from pydantic import BaseModel, Field, field_validator
+
+
+_IDENT_RE = re.compile(r"^[A-Za-z0-9_]+$")
 
 
 class TableFormat(str, Enum):
@@ -88,6 +93,37 @@ class CreatePlanRequest(BaseModel):
     max_table_size_gb: Optional[int] = None
     table_bucket_arn: str = ""
     owners: list[str] = []
+    # Target overrides. Empty means "use the default": the source database name,
+    # the default table prefix, and a location derived from the source.
+    target_prefix: str = ""
+    target_database: str = ""
+    target_location: str = ""
+
+    @field_validator("target_prefix", "target_database", "target_location", mode="before")
+    @classmethod
+    def _strip(cls, v):
+        return v.strip() if isinstance(v, str) else v
+
+    @field_validator("target_prefix")
+    @classmethod
+    def _check_prefix(cls, v: str) -> str:
+        if v and not _IDENT_RE.match(v):
+            raise ValueError("target_prefix may only contain letters, digits and underscores")
+        return v
+
+    @field_validator("target_database")
+    @classmethod
+    def _check_database(cls, v: str) -> str:
+        if v and not _IDENT_RE.match(v):
+            raise ValueError("target_database may only contain letters, digits and underscores")
+        return v
+
+    @field_validator("target_location")
+    @classmethod
+    def _check_location(cls, v: str) -> str:
+        if v and (not v.startswith("s3://") or len(v) <= len("s3://") or re.search(r"\s", v)):
+            raise ValueError("target_location must be an S3 path such as s3://bucket/prefix")
+        return v
 
 
 class MigrationPlan(BaseModel):
@@ -102,6 +138,9 @@ class MigrationPlan(BaseModel):
     swap_tables: bool = False
     table_bucket_arn: str = ""
     owners: list[str] = []
+    target_prefix: str = ""
+    target_database: str = ""
+    target_location: str = ""
     created_at: datetime = Field(default_factory=datetime.now)
     created_by: str = "admin"
 

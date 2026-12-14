@@ -1,0 +1,97 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Plan-level target overrides: table prefix, target database, target S3 path."""
+
+import pytest
+
+from tests.conftest import auth
+
+
+def _create(client, **over):
+    body = {"name": "p", "target": "s3_iceberg", "migration_types": ["rewrite"],
+            "owners": ["team-a"], **over}
+    return client.post("/api/plans", json=body, **auth("editor_a"))
+
+
+class TestCreateAndUpdate:
+    def test_overrides_round_trip(self, client, seed):
+        r = _create(client, target_prefix="mig2_", target_database="tgt",
+                    target_location="s3://bkt/warehouse")
+        assert r.status_code == 201, r.text
+        plan = r.json()
+        assert (plan["target_prefix"], plan["target_database"], plan["target_location"]) == (
+            "mig2_", "tgt", "s3://bkt/warehouse")
+        got = client.get(f"/api/plans/{plan['id']}", **auth("editor_a")).json()
+        assert got["target_database"] == "tgt"
+
+    def test_defaults_are_empty(self, client, seed):
+        plan = _create(client).json()
+        assert plan["target_prefix"] == plan["target_database"] == plan["target_location"] == ""
+
+    def test_update_persists_overrides(self, client, seed):
+        pid = _create(client).json()["id"]
+        r = client.put(f"/api/plans/{pid}", **auth("editor_a"), json={
+            "name": "p", "target": "s3_iceberg", "migration_types": ["rewrite"],
+            "owners": ["team-a"], "target_prefix": "x_", "target_database": "other",
+            "target_location": "s3://b2/p/"})
+        assert r.status_code == 200, r.text
+        assert r.json()["target_location"] == "s3://b2/p/"
+
+    @pytest.mark.parametrize("field,value", [
+        ("target_prefix", "bad prefix"), ("target_database", "a-b"),
+        ("target_location", "http://x/y"), ("target_location", "s3://"),
+        ("target_location", "s3://b/has space")])
+    def test_invalid_values_rejected(self, client, seed, field, value):
+        assert _create(client, **{field: value}).status_code == 422
+
+
+class TestAddTables:
+    def test_add_table_applies_plan_database_and_prefix(self, client, seed):
+        pid = _create(client, target_prefix="mig2_", target_database="tgt").json()["id"]
+        r = client.post(f"/api/plans/{pid}/tables", **auth("editor_a"), json={
+            "source_database": "srcdb", "source_table": "orders",
+            "target_database": "srcdb", "target_table": "orders"})
+        assert r.status_code == 200, r.text
+        t = r.json()["tables"][0]
+        assert (t["target_database"], t["target_table"]) == ("tgt", "mig2_orders")
+
+    def test_batch_applies_plan_database_and_prefix(self, client, seed):
+        pid = _create(client, target_prefix="mig2_", target_database="tgt").json()["id"]
+        r = client.post(f"/api/plans/{pid}/tables/batch", **auth("editor_a"), json={
+            "tables": [{"source_database": "srcdb", "source_table": "orders",
+                        "target_database": "srcdb", "target_table": "ima__orders"}]})
+        assert r.json()["added"] == 1
+        t = client.get(f"/api/plans/{pid}", **auth("editor_a")).json()["tables"][0]
+        assert (t["target_database"], t["target_table"]) == ("tgt", "mig2_orders")
+
+    def test_without_overrides_requested_names_are_kept(self, client, seed):
+        pid = _create(client).json()["id"]
+        client.post(f"/api/plans/{pid}/tables", **auth("editor_a"), json={
+            "source_database": "srcdb", "source_table": "orders",
+            "target_database": "srcdb", "target_table": "ima__orders"})
+        t = client.get(f"/api/plans/{pid}", **auth("editor_a")).json()["tables"][0]
+        assert (t["target_database"], t["target_table"]) == ("srcdb", "ima__orders")
+
+
+class TestSpecLocation:
+    def _row(self, **over):
+        row = {"source_database": "s", "source_table": "orders", "target_database": "d",
+               "target_table": "mig2_orders", "migration_type": "rewrite"}
+        return {**row, **over}
+
+    def test_plan_location_builds_table_path(self):
+        from app.services.plan_service import _build_spec
+        spec = _build_spec(self._row(), {"target": "s3_iceberg", "target_location": "s3://bkt/wh/"})
+        assert spec["target"]["location"] == "s3://bkt/wh/mig2_orders/"
+
+    def test_table_location_wins(self):
+        from app.services.plan_service import _build_spec
+        spec = _build_spec(self._row(target_location="s3://x/y/"),
+                           {"target": "s3_iceberg", "target_location": "s3://bkt/wh"})
+        assert spec["target"]["location"] == "s3://x/y/"
+
+    def test_s3_tables_ignores_plan_location(self):
+        from app.services.plan_service import _build_spec
+        spec = _build_spec(self._row(), {"target": "s3_tables", "target_location": "s3://bkt/wh"})
+        assert "location" not in spec["target"]

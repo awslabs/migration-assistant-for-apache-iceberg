@@ -151,7 +151,6 @@ Settings are grouped. The ones that matter operationally:
 |---|---|
 | **Engine URL** (`ENGINE_URL`) | Where the app reaches the engine. If wrong, you get the "engine unavailable" banner and no pipeline status/costs load. In a deployed environment this is the Service Connect address (e.g. `http://engine.local:8001`). |
 | **AI Agent ARN/URL** (`AGENT_URL`) | The AgentCore runtime ARN (`arn:aws:bedrock-agentcore:...`) the app invokes for AI analysis. Must be set before the AI Assistant works. For local dev it is an HTTP URL. |
-| **Target Table Prefix** (`APP_TARGET_PREFIX`) | Prefix applied to target Iceberg table names (default `ima__`). Determines the default target table name when you don't override it. |
 
 ### 3.2 Reconciler
 

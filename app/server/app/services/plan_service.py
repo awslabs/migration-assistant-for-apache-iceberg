@@ -251,6 +251,9 @@ def _load_plan(conn, p) -> MigrationPlan:
         max_table_size_gb=p["max_table_size_gb"],
         table_bucket_arn=p.get("table_bucket_arn", ""),
         owners=json.loads(p["owners"] or "[]"),
+        target_prefix=p.get("target_prefix") or "",
+        target_database=p.get("target_database") or "",
+        target_location=p.get("target_location") or "",
         created_at=p["created_at"], created_by=p["created_by"])
 
 def list_plans() -> list[MigrationPlan]:
@@ -274,8 +277,8 @@ def create_plan(request: CreatePlanRequest, username: str = "admin") -> Migratio
             "Athena is not supported for add_files.")
     plan_id = str(uuid.uuid4()); now = datetime.now().isoformat()
     conn = get_conn()
-    _run_sql(conn, "INSERT INTO migration_plans (id,name,description,status,target,migration_type,execution_engine,swap_tables,max_table_size_gb,table_bucket_arn,owners,created_at,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        (plan_id, request.name, request.description, "draft", request.target, json.dumps(request.migration_types), request.execution_engine, 1 if request.swap_tables else 0, request.max_table_size_gb, request.table_bucket_arn, json.dumps(request.owners), now, username))
+    _run_sql(conn, "INSERT INTO migration_plans (id,name,description,status,target,migration_type,execution_engine,swap_tables,max_table_size_gb,table_bucket_arn,owners,target_prefix,target_database,target_location,created_at,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (plan_id, request.name, request.description, "draft", request.target, json.dumps(request.migration_types), request.execution_engine, 1 if request.swap_tables else 0, request.max_table_size_gb, request.table_bucket_arn, json.dumps(request.owners), request.target_prefix, request.target_database, request.target_location, now, username))
     _commit(conn); conn.close(); return get_plan(plan_id)
 
 def update_plan(plan_id: str, request: CreatePlanRequest) -> Optional[MigrationPlan]:
@@ -287,14 +290,31 @@ def update_plan(plan_id: str, request: CreatePlanRequest) -> Optional[MigrationP
     conn = get_conn()
     p = _fetchone(conn, "SELECT id, status FROM migration_plans WHERE id=?", (plan_id,))
     if not p or p["status"] not in ("draft", "ready"): conn.close(); return None
-    _run_sql(conn, "UPDATE migration_plans SET name=?, description=?, migration_type=?, max_table_size_gb=?, owners=? WHERE id=?",
-        (request.name, request.description, json.dumps(request.migration_types), request.max_table_size_gb, json.dumps(request.owners), plan_id))
+    _run_sql(conn, "UPDATE migration_plans SET name=?, description=?, migration_type=?, max_table_size_gb=?, owners=?, target_prefix=?, target_database=?, target_location=? WHERE id=?",
+        (request.name, request.description, json.dumps(request.migration_types), request.max_table_size_gb, json.dumps(request.owners),
+         request.target_prefix, request.target_database, request.target_location, plan_id))
     _commit(conn); conn.close(); return get_plan(plan_id)
+
+def _apply_plan_target(plan_row: dict, table: dict) -> dict:
+    """Return ``table`` with the plan's target database and table prefix applied.
+
+    A plan-level target_database replaces the requested one. A plan-level
+    target_prefix builds the target table name from the source table name.
+    Empty plan values leave the requested names unchanged.
+    """
+    out = dict(table)
+    if plan_row.get("target_database"):
+        out["target_database"] = plan_row["target_database"]
+    if plan_row.get("target_prefix"):
+        out["target_table"] = plan_row["target_prefix"] + table["source_table"]
+    return out
+
 
 def add_table_to_plan(plan_id: str, table: dict) -> Optional[MigrationPlan]:
     conn = get_conn()
-    p = _fetchone(conn, "SELECT id, target, migration_type FROM migration_plans WHERE id=?", (plan_id,))
+    p = _fetchone(conn, "SELECT id, target, migration_type, target_prefix, target_database FROM migration_plans WHERE id=?", (plan_id,))
     if not p: conn.close(); return None
+    table = _apply_plan_target(p, table)
     mt = table.get("migration_type", "full_table")
 
     # Pull source metadata from the inventory if available
@@ -480,7 +500,7 @@ def add_tables_to_plan_batch(plan_id: str, tables: list[dict]) -> dict:
     """
     conn = get_conn()
     p = _fetchone(conn,
-        "SELECT id, target, migration_type FROM migration_plans WHERE id=?",
+        "SELECT id, target, migration_type, target_prefix, target_database FROM migration_plans WHERE id=?",
         (plan_id,))
     if not p:
         conn.close()
@@ -494,6 +514,7 @@ def add_tables_to_plan_batch(plan_id: str, tables: list[dict]) -> dict:
     added = 0
     skipped: list[dict] = []
     for table in tables:
+        table = _apply_plan_target(p, table)
         label = f"{table.get('source_database')}.{table.get('source_table')}"
         try:
             mt, inv = _validate_and_resolve_type(conn, plan_target, plan_types, table)
@@ -697,6 +718,9 @@ def _build_spec(t: dict, plan: dict) -> dict:
     if t.get("source_compression"):
         spec["source"]["compression"] = t["source_compression"]
     target_location = t.get("target_location") or ""
+    if (not target_location and spec["target"]["type"] == "s3_iceberg"
+            and plan.get("target_location")):
+        target_location = f"{plan['target_location'].rstrip('/')}/{t['target_table']}/"
     if not target_location and spec["target"]["type"] == "s3_iceberg":
         src_loc = spec["source"]["location"].rstrip("/")
         base = src_loc.rsplit("/", 1)[0] if "/" in src_loc else src_loc
@@ -874,7 +898,7 @@ def execute_plan(plan_id: str) -> Optional[MigrationPlan]:
     """Execute a staged plan: submit specs to the engine, capture pipeline IDs."""
 
     conn = get_conn()
-    p = _fetchone(conn, "SELECT id, status, target, table_bucket_arn, execution_engine FROM migration_plans WHERE id=?", (plan_id,))
+    p = _fetchone(conn, "SELECT id, status, target, table_bucket_arn, execution_engine, target_location FROM migration_plans WHERE id=?", (plan_id,))
     if not p or p["status"] not in ("staged",):
         conn.close()
         return None
@@ -1501,7 +1525,7 @@ def retry_table(plan_id: str, source_db: str, source_table: str) -> Optional[Mig
     full_t = _fetchone(conn,
         "SELECT * FROM plan_tables WHERE plan_id=? AND source_database=? AND source_table=?",
         (plan_id, source_db, source_table))
-    p = _fetchone(conn, "SELECT target, table_bucket_arn, execution_engine FROM migration_plans WHERE id=?", (plan_id,))
+    p = _fetchone(conn, "SELECT target, table_bucket_arn, execution_engine, target_location FROM migration_plans WHERE id=?", (plan_id,))
 
     spec = _build_spec(full_t, p)
     validation_err = _validate_spec(spec, full_t)
