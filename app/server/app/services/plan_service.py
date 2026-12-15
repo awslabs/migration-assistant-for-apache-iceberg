@@ -863,6 +863,15 @@ def _validate_spec(spec: dict, table_row: dict, plan: dict | None = None) -> str
     if tgt.get("type") == "s3_iceberg" and not tgt.get("location"):
         return "Iceberg on S3 target requires a location."
 
+    # Iceberg on S3: the plan must name the target database and S3 path.
+    if tgt.get("type") == "s3_iceberg":
+        missing = [label for key, label in (("target_database", "target database"),
+                                            ("target_location", "target S3 path"))
+                   if not ((plan or {}).get(key) or "").strip()]
+        if missing:
+            return (f"The plan has no {' and no '.join(missing)}. Iceberg on S3 plans "
+                    f"require both; edit the plan to set them, then submit again.")
+
     # Iceberg on S3: a target in the same database as the source needs a table
     # prefix, otherwise the target table would collide with the source table.
     if (tgt.get("type") == "s3_iceberg"
@@ -915,7 +924,7 @@ def execute_plan(plan_id: str) -> Optional[MigrationPlan]:
     """Execute a staged plan: submit specs to the engine, capture pipeline IDs."""
 
     conn = get_conn()
-    p = _fetchone(conn, "SELECT id, status, target, table_bucket_arn, execution_engine, target_location, target_prefix FROM migration_plans WHERE id=?", (plan_id,))
+    p = _fetchone(conn, "SELECT id, status, target, table_bucket_arn, execution_engine, target_location, target_prefix, target_database FROM migration_plans WHERE id=?", (plan_id,))
     if not p or p["status"] not in ("staged",):
         conn.close()
         return None
@@ -1542,7 +1551,7 @@ def retry_table(plan_id: str, source_db: str, source_table: str) -> Optional[Mig
     full_t = _fetchone(conn,
         "SELECT * FROM plan_tables WHERE plan_id=? AND source_database=? AND source_table=?",
         (plan_id, source_db, source_table))
-    p = _fetchone(conn, "SELECT target, table_bucket_arn, execution_engine, target_location, target_prefix FROM migration_plans WHERE id=?", (plan_id,))
+    p = _fetchone(conn, "SELECT target, table_bucket_arn, execution_engine, target_location, target_prefix, target_database FROM migration_plans WHERE id=?", (plan_id,))
 
     spec = _build_spec(full_t, p)
     validation_err = _validate_spec(spec, full_t, p)

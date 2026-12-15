@@ -39,11 +39,18 @@ class EnsureGlueDatabase(unittest.TestCase):
         self.assertTrue(self._run(st, client, "tgt", "us-east-1", "s3://b/wh"))
         st.assert_no_pending_responses()
 
-    def test_missing_database_without_location_is_created_without_one(self):
+    def test_missing_database_without_location_is_not_created(self):
         client, st = _glue()
         st.add_client_error("get_database", "EntityNotFoundException")
-        st.add_response("create_database", {}, {"DatabaseInput": {"Name": "tgt"}})
-        self.assertTrue(self._run(st, client, "tgt", "us-east-1"))
+        with self.assertRaises(DatabaseError) as cm:
+            self._run(st, client, "tgt", "us-east-1")
+        self.assertIn("needs a location", str(cm.exception))
+        st.assert_no_pending_responses()  # create_database was never called
+
+    def test_existing_database_without_location_is_fine(self):
+        client, st = _glue()
+        st.add_response("get_database", {"Database": {"Name": "tgt"}}, {"Name": "tgt"})
+        self.assertFalse(self._run(st, client, "tgt", "us-east-1"))
 
     def test_concurrent_creation_is_not_an_error(self):
         client, st = _glue()

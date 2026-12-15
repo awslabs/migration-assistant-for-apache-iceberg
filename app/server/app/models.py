@@ -9,7 +9,7 @@ from typing import Optional
 
 import re
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 _IDENT_RE = re.compile(r"^[A-Za-z0-9_]+$")
@@ -124,6 +124,17 @@ class CreatePlanRequest(BaseModel):
         if v and (not v.startswith("s3://") or len(v) <= len("s3://") or re.search(r"\s", v)):
             raise ValueError("target_location must be an S3 path such as s3://bucket/prefix")
         return v
+
+    @model_validator(mode="after")
+    def _iceberg_on_s3_needs_destination(self):
+        # Iceberg on S3 needs a database and an S3 path; only the prefix is optional.
+        if self.target == "s3_iceberg":
+            missing = [n for n in ("target_database", "target_location") if not getattr(self, n)]
+            if missing:
+                raise ValueError(
+                    f"Iceberg on S3 plans require {' and '.join(missing)}. "
+                    "Only target_prefix is optional.")
+        return self
 
 
 class MigrationPlan(BaseModel):

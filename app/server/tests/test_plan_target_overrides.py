@@ -10,7 +10,8 @@ from tests.conftest import auth
 
 def _create(client, **over):
     body = {"name": "p", "target": "s3_iceberg", "migration_types": ["rewrite"],
-            "owners": ["team-a"], **over}
+            "owners": ["team-a"], "target_database": "tgt",
+            "target_location": "s3://bkt/warehouse", **over}
     return client.post("/api/plans", json=body, **auth("editor_a"))
 
 
@@ -25,8 +26,9 @@ class TestCreateAndUpdate:
         got = client.get(f"/api/plans/{plan['id']}", **auth("editor_a")).json()
         assert got["target_database"] == "tgt"
 
-    def test_defaults_are_empty(self, client, seed):
-        plan = _create(client).json()
+    def test_s3_tables_overrides_are_optional(self, client, seed):
+        plan = _create(client, target="s3_tables", target_database="", target_location="",
+                       table_bucket_arn="arn:aws:s3tables:us-east-1:1:bucket/b").json()
         assert plan["target_prefix"] == plan["target_database"] == plan["target_location"] == ""
 
     def test_update_persists_overrides(self, client, seed):
@@ -37,6 +39,22 @@ class TestCreateAndUpdate:
             "target_location": "s3://b2/p/"})
         assert r.status_code == 200, r.text
         assert r.json()["target_location"] == "s3://b2/p/"
+
+    @pytest.mark.parametrize("field", ["target_database", "target_location"])
+    def test_iceberg_on_s3_requires_database_and_path(self, client, seed, field):
+        r = _create(client, **{field: ""})
+        assert r.status_code == 422
+        assert field in r.text
+
+    def test_iceberg_on_s3_prefix_is_optional(self, client, seed):
+        assert _create(client, target_prefix="").status_code == 201
+
+    def test_update_cannot_clear_required_fields(self, client, seed):
+        pid = _create(client).json()["id"]
+        r = client.put(f"/api/plans/{pid}", **auth("editor_a"), json={
+            "name": "p", "target": "s3_iceberg", "migration_types": ["rewrite"],
+            "owners": ["team-a"], "target_database": "", "target_location": ""})
+        assert r.status_code == 422
 
     @pytest.mark.parametrize("field,value", [
         ("target_prefix", "bad prefix"), ("target_database", "a-b"),
@@ -65,8 +83,8 @@ class TestAddTables:
         t = client.get(f"/api/plans/{pid}", **auth("editor_a")).json()["tables"][0]
         assert (t["target_database"], t["target_table"]) == ("tgt", "mig2_orders")
 
-    def test_without_overrides_requested_names_are_kept(self, client, seed):
-        pid = _create(client).json()["id"]
+    def test_without_prefix_requested_table_name_is_kept(self, client, seed):
+        pid = _create(client, target_database="srcdb").json()["id"]
         client.post(f"/api/plans/{pid}/tables", **auth("editor_a"), json={
             "source_database": "srcdb", "source_table": "orders",
             "target_database": "srcdb", "target_table": "ima__orders"})
@@ -109,6 +127,8 @@ class TestSpecLocation:
 
 
 class TestSameDatabaseRequiresPrefix:
+    PLAN = {"target_database": "srcdb", "target_location": "s3://bkt/wh"}
+
     def _spec(self, target="s3_iceberg", tgt_db="srcdb"):
         from app.services.plan_service import _build_spec
         row = {"source_database": "srcdb", "source_table": "orders", "target_database": tgt_db,
@@ -120,25 +140,37 @@ class TestSameDatabaseRequiresPrefix:
     def test_same_database_without_prefix_fails_with_detail(self):
         from app.services.plan_service import _validate_spec
         spec, row = self._spec()
-        err = _validate_spec(spec, row, {"target_prefix": ""})
+        err = _validate_spec(spec, row, {**self.PLAN, "target_prefix": ""})
         assert "srcdb" in err and "target table prefix" in err and "orders" in err
-
-    def test_missing_plan_counts_as_no_prefix(self):
-        from app.services.plan_service import _validate_spec
-        spec, row = self._spec()
-        assert "target table prefix" in _validate_spec(spec, row)
-
-    def test_same_database_with_prefix_passes(self):
-        from app.services.plan_service import _validate_spec
-        spec, row = self._spec()
-        assert _validate_spec(spec, row, {"target_prefix": "ima__"}) is None
 
     def test_different_database_without_prefix_passes(self):
         from app.services.plan_service import _validate_spec
         spec, row = self._spec(tgt_db="other")
-        assert _validate_spec(spec, row, {"target_prefix": ""}) is None
+        assert _validate_spec(spec, row, {**self.PLAN, "target_database": "other"}) is None
+
+    def test_same_database_with_prefix_passes(self):
+        from app.services.plan_service import _validate_spec
+        spec, row = self._spec()
+        assert _validate_spec(spec, row, {**self.PLAN, "target_prefix": "ima__"}) is None
 
     def test_s3_tables_is_not_affected(self):
         from app.services.plan_service import _validate_spec
         spec, row = self._spec(target="s3_tables")
-        assert _validate_spec(spec, row, {"target_prefix": ""}) is None
+        assert _validate_spec(spec, row, {**self.PLAN, "target_prefix": ""}) is None
+
+    def test_missing_plan_database_and_path_fail_with_detail(self):
+        from app.services.plan_service import _validate_spec
+        spec, row = self._spec(tgt_db="other")
+        err = _validate_spec(spec, row, {"target_prefix": "p_"})
+        assert "target database" in err and "target S3 path" in err
+
+    def test_missing_plan_path_alone_fails(self):
+        from app.services.plan_service import _validate_spec
+        spec, row = self._spec(tgt_db="other")
+        err = _validate_spec(spec, row, {"target_database": "other", "target_prefix": "p_"})
+        assert "target S3 path" in err and "target database" not in err
+
+    def test_s3_tables_does_not_need_database_or_path(self):
+        from app.services.plan_service import _validate_spec
+        spec, row = self._spec(target="s3_tables")
+        assert _validate_spec(spec, row, {}) is None
