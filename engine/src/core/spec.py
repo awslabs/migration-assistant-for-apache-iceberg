@@ -37,6 +37,9 @@ class Target:
     database: str
     table_name: str
     location: str = ""
+    # s3_iceberg only: S3 path used as the Glue database location when the
+    # engine has to create the target database.
+    database_location: str = ""
     table_bucket_arn: str = ""
     catalog: str = "glue"
     aws_account_id: str = ""

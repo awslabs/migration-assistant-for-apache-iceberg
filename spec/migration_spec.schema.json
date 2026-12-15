@@ -113,6 +113,10 @@
           "type": "string",
           "description": "Target S3 location (required for s3_iceberg)"
         },
+        "database_location": {
+          "type": "string",
+          "description": "s3_iceberg only. S3 path used as the Glue database location if the engine creates the target database"
+        },
         "table_bucket_arn": {
           "type": "string",
           "description": "S3 Tables bucket ARN (required for s3_tables)"

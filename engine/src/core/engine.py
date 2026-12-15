@@ -3,6 +3,7 @@
 
 """Engine — orchestrates strategy execution."""
 
+import json
 import logging
 
 from .models import MigrationType
@@ -15,6 +16,7 @@ from ..strategies import (
     AddFilesStrategy,
     S3TablesManagedStrategy,
 )
+from ..strategies.common import DatabaseError, ensure_glue_database
 from ..strategies.iceberg_incremental import IcebergIncrementalStrategy
 
 log = logging.getLogger(__name__)
@@ -68,8 +70,30 @@ class MigrationEngine:
                                      pipeline.get("source_format", ""))
         return strategy.validate(pipeline)
 
+    @staticmethod
+    def _ensure_target_database(pipeline: dict) -> None:
+        """Create the Glue target database for Iceberg on S3 if it is missing.
+
+        The database location is the plan's target S3 path, carried in the
+        spec as ``target.database_location``. Raises DatabaseError on failure.
+        """
+        spec = pipeline.get("spec_json")
+        if isinstance(spec, str):
+            spec = json.loads(spec or "{}")
+        location = ((spec or {}).get("target") or {}).get("database_location", "")
+        ensure_glue_database(pipeline.get("target_database", ""),
+                             pipeline.get("target_region", ""), location)
+
     def submit(self, pipeline: dict) -> dict:
         """Submit the pipeline's initial work."""
+        if pipeline.get("target_type") == "s3_iceberg":
+            try:
+                self._ensure_target_database(pipeline)
+            except DatabaseError as e:
+                log.error("Pipeline %s: %s", pipeline["id"][:8], e)
+                from ..db import PipelineRepo
+                return PipelineRepo().update_status(
+                    pipeline["id"], "failed", error_message=str(e)[:500])
         strategy = self.get_strategy(pipeline["migration_type"],
                                      pipeline.get("source_format", ""))
         return strategy.submit(pipeline)

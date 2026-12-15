@@ -91,6 +91,17 @@ class TestSpecLocation:
                            {"target": "s3_iceberg", "target_location": "s3://bkt/wh"})
         assert spec["target"]["location"] == "s3://x/y/"
 
+    def test_plan_location_is_the_database_location(self):
+        from app.services.plan_service import _build_spec
+        spec = _build_spec(self._row(target_location="s3://x/y/"),
+                           {"target": "s3_iceberg", "target_location": "s3://bkt/wh"})
+        assert spec["target"]["database_location"] == "s3://bkt/wh"
+
+    def test_no_database_location_without_plan_location(self):
+        from app.services.plan_service import _build_spec
+        spec = _build_spec(self._row(), {"target": "s3_iceberg"})
+        assert "database_location" not in spec["target"]
+
     def test_s3_tables_ignores_plan_location(self):
         from app.services.plan_service import _build_spec
         spec = _build_spec(self._row(), {"target": "s3_tables", "target_location": "s3://bkt/wh"})

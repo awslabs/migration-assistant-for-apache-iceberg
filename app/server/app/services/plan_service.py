@@ -727,6 +727,10 @@ def _build_spec(t: dict, plan: dict) -> dict:
         target_location = f"{base}/{t['target_table']}/"
     if target_location:
         spec["target"]["location"] = target_location
+    # Iceberg on S3: if the engine has to create the target database, it uses
+    # the plan's target S3 path as the database location.
+    if spec["target"]["type"] == "s3_iceberg" and plan.get("target_location"):
+        spec["target"]["database_location"] = plan["target_location"]
     if t.get("target_bucket_arn"):
         spec["target"]["table_bucket_arn"] = t["target_bucket_arn"]
     elif plan.get("table_bucket_arn"):

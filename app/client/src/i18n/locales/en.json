@@ -376,7 +376,7 @@
       "s3tables_managed_desc": "S3 Tables managed migration of Parquet tables directly into Amazon S3 Tables. S3 Tables plans and runs the migration; you review the compatibility report and approve before initating the migration and the cutover.",
       "s3tables_managed_target_note": "Only available with the Amazon S3 Tables target.",
       "s3_tables_swap_note": "Not available with Amazon S3 Tables target.",
-      "target_destination_desc": "Optional. Tables added to this plan are written here. Leave a field empty to use the default: the source database, no table prefix, and a path next to the source data. For Iceberg on S3, a target in the same database as the source requires a table prefix, or the pipeline fails.",
+      "target_destination_desc": "Optional. Tables added to this plan are written here. Leave a field empty to use the default: the source database, no table prefix, and a path next to the source data. For Iceberg on S3, a target in the same database as the source requires a table prefix, or the pipeline fails. The target S3 path is the root for each table (<path>/<table name>/). If the target database does not exist, the pipeline creates it at that path.",
       "target_database_placeholder": "Same as source database",
       "swap_tables_desc": "When enabled, the original table is dropped and the Iceberg table is renamed to take its place. When disabled, both tables coexist.",
       "target_s3_iceberg_desc": "Self-managed Iceberg tables stored in your S3 General-Purpose buckets",

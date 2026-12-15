@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - A plan can set its own target database, target table prefix and, for Iceberg on S3 plans, target S3 path. Tables added to the plan use these values, so different plans can migrate to different destinations. Empty fields use the defaults: the source database, no prefix, and a path next to the source data. The values apply to tables added after you set them; existing tables keep their targets.
+- For Iceberg on S3, a table is created at the plan's target S3 path plus the table name. If the target database does not exist, the pipeline creates it in the Glue catalog, with the target S3 path as its location. If the database cannot be created, the pipeline fails with the reason.
 
 ### Changed
 
