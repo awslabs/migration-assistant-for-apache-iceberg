@@ -281,6 +281,35 @@ def create_plan(request: CreatePlanRequest, username: str = "admin") -> Migratio
         (plan_id, request.name, request.description, "draft", request.target, json.dumps(request.migration_types), request.execution_engine, 1 if request.swap_tables else 0, request.max_table_size_gb, request.table_bucket_arn, json.dumps(request.owners), request.target_prefix, request.target_database, request.target_location, now, username))
     _commit(conn); conn.close(); return get_plan(plan_id)
 
+def _retarget_plan_tables(conn, plan_id: str, old_plan: dict,
+                          new_prefix: str, new_database: str) -> None:
+    """Move tables already in the plan to the plan's new target database and prefix.
+
+    A table follows the plan only if its current target is what the old plan
+    settings produced (target database = the old plan database, or the source
+    database when the plan had none; target table = old prefix + source table).
+    A target the user changed by hand is left alone.
+    """
+    old_prefix = old_plan.get("target_prefix") or ""
+    old_database = old_plan.get("target_database") or ""
+    if (old_prefix, old_database) == (new_prefix, new_database):
+        return
+    rows = _fetchall(conn,
+        "SELECT source_database, source_table, target_database, target_table "
+        "FROM plan_tables WHERE plan_id=?", (plan_id,))
+    for r in rows:
+        new_db, new_tbl = r["target_database"], r["target_table"]
+        if r["target_database"] == (old_database or r["source_database"]):
+            new_db = new_database or r["source_database"]
+        if r["target_table"] == old_prefix + r["source_table"]:
+            new_tbl = new_prefix + r["source_table"]
+        if (new_db, new_tbl) != (r["target_database"], r["target_table"]):
+            _run_sql(conn,
+                "UPDATE plan_tables SET target_database=?, target_table=? "
+                "WHERE plan_id=? AND source_database=? AND source_table=?",
+                (new_db, new_tbl, plan_id, r["source_database"], r["source_table"]))
+
+
 def update_plan(plan_id: str, request: CreatePlanRequest) -> Optional[MigrationPlan]:
     # Validate: add_files requires EMR Serverless, not Athena
     if "add_files" in request.migration_types and request.execution_engine == "athena":
@@ -288,8 +317,9 @@ def update_plan(plan_id: str, request: CreatePlanRequest) -> Optional[MigrationP
             "Add Files strategy requires EMR Serverless as the execution engine. "
             "Athena is not supported for add_files.")
     conn = get_conn()
-    p = _fetchone(conn, "SELECT id, status FROM migration_plans WHERE id=?", (plan_id,))
+    p = _fetchone(conn, "SELECT id, status, target_prefix, target_database FROM migration_plans WHERE id=?", (plan_id,))
     if not p or p["status"] not in ("draft", "ready"): conn.close(); return None
+    _retarget_plan_tables(conn, plan_id, p, request.target_prefix, request.target_database)
     _run_sql(conn, "UPDATE migration_plans SET name=?, description=?, migration_type=?, max_table_size_gb=?, owners=?, target_prefix=?, target_database=?, target_location=? WHERE id=?",
         (request.name, request.description, json.dumps(request.migration_types), request.max_table_size_gb, json.dumps(request.owners),
          request.target_prefix, request.target_database, request.target_location, plan_id))

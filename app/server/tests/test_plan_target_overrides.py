@@ -174,3 +174,56 @@ class TestSameDatabaseRequiresPrefix:
         from app.services.plan_service import _validate_spec
         spec, row = self._spec(target="s3_tables")
         assert _validate_spec(spec, row, {}) is None
+
+
+class TestEditingPlanMovesExistingTables:
+    def _add(self, client, pid, table="orders"):
+        client.post(f"/api/plans/{pid}/tables", **auth("editor_a"), json={
+            "source_database": "srcdb", "source_table": table,
+            "target_database": "srcdb", "target_table": table})
+
+    def _edit(self, client, pid, **over):
+        body = {"name": "p", "target": "s3_iceberg", "migration_types": ["rewrite"],
+                "owners": ["team-a"], "target_database": "tgt",
+                "target_location": "s3://bkt/warehouse", **over}
+        r = client.put(f"/api/plans/{pid}", **auth("editor_a"), json=body)
+        assert r.status_code == 200, r.text
+        return {t["source_table"]: (t["target_database"], t["target_table"])
+                for t in r.json()["tables"]}
+
+    def test_changing_database_from_same_as_source_updates_tables(self, client, seed):
+        # The reported case: target database first set equal to the source database.
+        pid = _create(client, target_database="srcdb", target_prefix="").json()["id"]
+        self._add(client, pid)
+        assert self._edit(client, pid, target_database="other") == {"orders": ("other", "orders")}
+
+    def test_changing_prefix_renames_tables(self, client, seed):
+        pid = _create(client, target_prefix="a_").json()["id"]
+        self._add(client, pid)
+        assert self._edit(client, pid, target_prefix="b_")["orders"] == ("tgt", "b_orders")
+        assert self._edit(client, pid, target_prefix="")["orders"] == ("tgt", "orders")
+
+    def test_hand_edited_targets_are_left_alone(self, client, seed):
+        from app.database import get_conn, _run_sql, _commit
+        pid = _create(client, target_prefix="a_").json()["id"]
+        self._add(client, pid)
+        conn = get_conn()
+        _run_sql(conn, "UPDATE plan_tables SET target_database=?, target_table=? WHERE plan_id=?",
+                 ("custom_db", "custom_tbl", pid))
+        _commit(conn); conn.close()
+        assert self._edit(client, pid, target_prefix="b_", target_database="x") == {
+            "orders": ("custom_db", "custom_tbl")}
+
+    def test_edited_plan_then_passes_same_database_check(self, client, seed):
+        from app.services.plan_service import _build_spec, _validate_spec
+        pid = _create(client, target_database="srcdb").json()["id"]
+        self._add(client, pid)
+        self._edit(client, pid, target_database="other")
+        from app.database import get_conn, _fetchone
+        conn = get_conn()
+        row = _fetchone(conn, "SELECT * FROM plan_tables WHERE plan_id=?", (pid,))
+        plan = _fetchone(conn, "SELECT * FROM migration_plans WHERE id=?", (pid,))
+        conn.close()
+        row = {**row, "migration_type": "rewrite", "source_format": "parquet",
+               "source_location": "s3://b/orders/"}
+        assert _validate_spec(_build_spec(row, plan), row, plan) is None
