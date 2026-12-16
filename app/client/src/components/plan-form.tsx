@@ -26,6 +26,9 @@ export function PlanForm({ initial, onSubmit, onCancel, isPending, submitLabel }
   const [desc, setDesc] = useState(initial?.description ?? '')
   const [target, setTarget] = useState((initial as any)?.target ?? 's3_tables')
   const [tableBucketArn, setTableBucketArn] = useState((initial as any)?.table_bucket_arn ?? '')
+  const [targetPrefix, setTargetPrefix] = useState(initial?.target_prefix ?? '')
+  const [targetDatabase, setTargetDatabase] = useState(initial?.target_database ?? '')
+  const [targetLocation, setTargetLocation] = useState(initial?.target_location ?? '')
   const [managed, setManaged] = useState(initial?.migration_types?.includes('s3tables_managed') ?? false)
   const [ft, setFt] = useState(initial?.migration_types?.includes('rewrite') ?? false)
   const [inc, setInc] = useState(initial?.migration_types?.includes('incremental') ?? false)
@@ -56,11 +59,24 @@ export function PlanForm({ initial, onSubmit, onCancel, isPending, submitLabel }
     }
   }
 
+  const icebergSelected = target === 's3_iceberg'
+  const IDENT_RE = /^[A-Za-z0-9_]+$/
+  const dbError = targetDatabase.trim() === ''
+    ? (icebergSelected ? t('form.errors.target_database_required') : '')
+    : !IDENT_RE.test(targetDatabase.trim()) ? t('form.errors.identifier_invalid') : ''
+  const prefixError = targetPrefix.trim() !== '' && !IDENT_RE.test(targetPrefix.trim())
+    ? t('form.errors.identifier_invalid') : ''
+  const locValue = targetLocation.trim()
+  const locError = !icebergSelected ? ''
+    : locValue === '' ? t('form.errors.target_location_required')
+    : !/^s3:\/\/[^\s/][^\s]*$/.test(locValue) ? t('form.errors.target_location_invalid') : ''
+  const destinationInvalid = !!(dbError || prefixError || locError)
+
   const noStrategy = !managed && !ft && !inc && !morph && !addFiles
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault()
-    if (!name.trim() || noStrategy) return
+    if (!name.trim() || noStrategy || destinationInvalid) return
     const types: string[] = []
     if (managed) types.push('s3tables_managed')
     if (ft) types.push('rewrite')
@@ -72,6 +88,9 @@ export function PlanForm({ initial, onSubmit, onCancel, isPending, submitLabel }
       execution_engine: engine,
       swap_tables: swapTables,
       table_bucket_arn: tableBucketArn,
+      target_prefix: targetPrefix.trim(),
+      target_database: targetDatabase.trim(),
+      target_location: target === 's3_iceberg' ? targetLocation.trim() : '',
       owners,
     })
   }
@@ -140,6 +159,37 @@ export function PlanForm({ initial, onSubmit, onCancel, isPending, submitLabel }
             className="font-mono text-xs" required={target === 's3_tables'} />
         </div>
       )}
+
+      <div className="space-y-3">
+        <div>
+          <label className="text-sm font-medium">{t('form.labels.target_destination')}</label>
+          <p className="text-xs text-muted-foreground">{t('form.descriptions.target_destination_desc')}</p>
+        </div>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div className="space-y-1">
+            <label className="text-xs font-medium">{t('form.labels.target_database')}{icebergSelected ? ' *' : ''}</label>
+            <Input value={targetDatabase} onChange={e => setTargetDatabase(e.target.value)}
+              required={icebergSelected} aria-invalid={!!dbError}
+              placeholder={icebergSelected ? 'my_target_db' : t('form.descriptions.target_database_placeholder')} className="font-mono text-xs" />
+            {dbError && <p className="text-xs text-destructive">{dbError}</p>}
+          </div>
+          <div className="space-y-1">
+            <label className="text-xs font-medium">{t('form.labels.target_prefix')}</label>
+            <Input value={targetPrefix} onChange={e => setTargetPrefix(e.target.value)}
+              aria-invalid={!!prefixError} placeholder={t('form.descriptions.target_prefix_placeholder')} className="font-mono text-xs" />
+            {prefixError && <p className="text-xs text-destructive">{prefixError}</p>}
+          </div>
+        </div>
+        {target === 's3_iceberg' && (
+          <div className="space-y-1">
+            <label className="text-xs font-medium">{t('form.labels.target_location')} *</label>
+            <Input value={targetLocation} onChange={e => setTargetLocation(e.target.value)}
+              required aria-invalid={!!locError}
+              placeholder="s3://my-bucket/warehouse" className="font-mono text-xs" />
+            {locError && <p className="text-xs text-destructive">{locError}</p>}
+          </div>
+        )}
+      </div>
 
       <div className="space-y-3">
         <div>
@@ -268,7 +318,7 @@ export function PlanForm({ initial, onSubmit, onCancel, isPending, submitLabel }
       </div>
 
       <div className="flex gap-2 pt-2">
-        <Button type="submit" disabled={isPending || !name.trim() || noStrategy}>
+        <Button type="submit" disabled={isPending || !name.trim() || noStrategy || destinationInvalid}>
           {isPending && <Loader2 className="h-4 w-4 animate-spin" />}
           {submitLabel}
         </Button>

@@ -304,3 +304,47 @@ def ensure_s3tables_namespace(table_bucket_arn: str, namespace: str) -> bool:
     if created:
         log.info("Created S3 Tables namespace '%s' in %s", namespace, table_bucket_arn)
     return created
+
+
+class DatabaseError(Exception):
+    """The Glue target database could not be created or confirmed."""
+
+
+def ensure_glue_database(database: str, region: str, location: str = "") -> bool:
+    """Create the Glue database for an Iceberg on S3 target if it is missing.
+
+    An existing database is left unchanged. A missing one is created with
+    ``location`` as its LocationUri; with no location it is not created.
+    Returns True if the database was created, False if it already existed.
+    Raises DatabaseError with the reason on any failure.
+    Needs glue:GetDatabase and glue:CreateDatabase.
+    """
+    import boto3
+    if not database:
+        raise DatabaseError("Target database name is empty.")
+    glue = boto3.client("glue", region_name=region or "us-east-1")
+    try:
+        glue.get_database(Name=database)
+        return False
+    except glue.exceptions.EntityNotFoundException:
+        pass
+    except Exception as e:  # botocore ClientError and anything else
+        raise DatabaseError(
+            f"Could not check whether target database '{database}' exists: {e}") from e
+
+    if not location:
+        raise DatabaseError(
+            f"Target database '{database}' does not exist and needs a location to be "
+            f"created. Set the target S3 path on the plan; the engine does not "
+            f"create a database without one.")
+    db_input = {"Name": database, "LocationUri": location}
+    try:
+        glue.create_database(DatabaseInput=db_input)
+    except glue.exceptions.AlreadyExistsException:
+        return False  # created concurrently by another pipeline
+    except Exception as e:
+        raise DatabaseError(
+            f"Target database '{database}' does not exist and could not be "
+            f"created at {location}: {e}") from e
+    log.info("Created Glue database '%s' at %s", database, location)
+    return True

@@ -251,6 +251,9 @@ def _load_plan(conn, p) -> MigrationPlan:
         max_table_size_gb=p["max_table_size_gb"],
         table_bucket_arn=p.get("table_bucket_arn", ""),
         owners=json.loads(p["owners"] or "[]"),
+        target_prefix=p.get("target_prefix") or "",
+        target_database=p.get("target_database") or "",
+        target_location=p.get("target_location") or "",
         created_at=p["created_at"], created_by=p["created_by"])
 
 def list_plans() -> list[MigrationPlan]:
@@ -274,9 +277,38 @@ def create_plan(request: CreatePlanRequest, username: str = "admin") -> Migratio
             "Athena is not supported for add_files.")
     plan_id = str(uuid.uuid4()); now = datetime.now().isoformat()
     conn = get_conn()
-    _run_sql(conn, "INSERT INTO migration_plans (id,name,description,status,target,migration_type,execution_engine,swap_tables,max_table_size_gb,table_bucket_arn,owners,created_at,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        (plan_id, request.name, request.description, "draft", request.target, json.dumps(request.migration_types), request.execution_engine, 1 if request.swap_tables else 0, request.max_table_size_gb, request.table_bucket_arn, json.dumps(request.owners), now, username))
+    _run_sql(conn, "INSERT INTO migration_plans (id,name,description,status,target,migration_type,execution_engine,swap_tables,max_table_size_gb,table_bucket_arn,owners,target_prefix,target_database,target_location,created_at,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (plan_id, request.name, request.description, "draft", request.target, json.dumps(request.migration_types), request.execution_engine, 1 if request.swap_tables else 0, request.max_table_size_gb, request.table_bucket_arn, json.dumps(request.owners), request.target_prefix, request.target_database, request.target_location, now, username))
     _commit(conn); conn.close(); return get_plan(plan_id)
+
+def _retarget_plan_tables(conn, plan_id: str, old_plan: dict,
+                          new_prefix: str, new_database: str) -> None:
+    """Move tables already in the plan to the plan's new target database and prefix.
+
+    A table follows the plan only if its current target is what the old plan
+    settings produced (target database = the old plan database, or the source
+    database when the plan had none; target table = old prefix + source table).
+    A target the user changed by hand is left alone.
+    """
+    old_prefix = old_plan.get("target_prefix") or ""
+    old_database = old_plan.get("target_database") or ""
+    if (old_prefix, old_database) == (new_prefix, new_database):
+        return
+    rows = _fetchall(conn,
+        "SELECT source_database, source_table, target_database, target_table "
+        "FROM plan_tables WHERE plan_id=?", (plan_id,))
+    for r in rows:
+        new_db, new_tbl = r["target_database"], r["target_table"]
+        if r["target_database"] == (old_database or r["source_database"]):
+            new_db = new_database or r["source_database"]
+        if r["target_table"] == old_prefix + r["source_table"]:
+            new_tbl = new_prefix + r["source_table"]
+        if (new_db, new_tbl) != (r["target_database"], r["target_table"]):
+            _run_sql(conn,
+                "UPDATE plan_tables SET target_database=?, target_table=? "
+                "WHERE plan_id=? AND source_database=? AND source_table=?",
+                (new_db, new_tbl, plan_id, r["source_database"], r["source_table"]))
+
 
 def update_plan(plan_id: str, request: CreatePlanRequest) -> Optional[MigrationPlan]:
     # Validate: add_files requires EMR Serverless, not Athena
@@ -285,16 +317,34 @@ def update_plan(plan_id: str, request: CreatePlanRequest) -> Optional[MigrationP
             "Add Files strategy requires EMR Serverless as the execution engine. "
             "Athena is not supported for add_files.")
     conn = get_conn()
-    p = _fetchone(conn, "SELECT id, status FROM migration_plans WHERE id=?", (plan_id,))
+    p = _fetchone(conn, "SELECT id, status, target_prefix, target_database FROM migration_plans WHERE id=?", (plan_id,))
     if not p or p["status"] not in ("draft", "ready"): conn.close(); return None
-    _run_sql(conn, "UPDATE migration_plans SET name=?, description=?, migration_type=?, max_table_size_gb=?, owners=? WHERE id=?",
-        (request.name, request.description, json.dumps(request.migration_types), request.max_table_size_gb, json.dumps(request.owners), plan_id))
+    _retarget_plan_tables(conn, plan_id, p, request.target_prefix, request.target_database)
+    _run_sql(conn, "UPDATE migration_plans SET name=?, description=?, migration_type=?, max_table_size_gb=?, owners=?, target_prefix=?, target_database=?, target_location=? WHERE id=?",
+        (request.name, request.description, json.dumps(request.migration_types), request.max_table_size_gb, json.dumps(request.owners),
+         request.target_prefix, request.target_database, request.target_location, plan_id))
     _commit(conn); conn.close(); return get_plan(plan_id)
+
+def _apply_plan_target(plan_row: dict, table: dict) -> dict:
+    """Return ``table`` with the plan's target database and table prefix applied.
+
+    A plan-level target_database replaces the requested one. A plan-level
+    target_prefix builds the target table name from the source table name.
+    Empty plan values leave the requested names unchanged.
+    """
+    out = dict(table)
+    if plan_row.get("target_database"):
+        out["target_database"] = plan_row["target_database"]
+    if plan_row.get("target_prefix"):
+        out["target_table"] = plan_row["target_prefix"] + table["source_table"]
+    return out
+
 
 def add_table_to_plan(plan_id: str, table: dict) -> Optional[MigrationPlan]:
     conn = get_conn()
-    p = _fetchone(conn, "SELECT id, target, migration_type FROM migration_plans WHERE id=?", (plan_id,))
+    p = _fetchone(conn, "SELECT id, target, migration_type, target_prefix, target_database FROM migration_plans WHERE id=?", (plan_id,))
     if not p: conn.close(); return None
+    table = _apply_plan_target(p, table)
     mt = table.get("migration_type", "full_table")
 
     # Pull source metadata from the inventory if available
@@ -480,7 +530,7 @@ def add_tables_to_plan_batch(plan_id: str, tables: list[dict]) -> dict:
     """
     conn = get_conn()
     p = _fetchone(conn,
-        "SELECT id, target, migration_type FROM migration_plans WHERE id=?",
+        "SELECT id, target, migration_type, target_prefix, target_database FROM migration_plans WHERE id=?",
         (plan_id,))
     if not p:
         conn.close()
@@ -494,6 +544,7 @@ def add_tables_to_plan_batch(plan_id: str, tables: list[dict]) -> dict:
     added = 0
     skipped: list[dict] = []
     for table in tables:
+        table = _apply_plan_target(p, table)
         label = f"{table.get('source_database')}.{table.get('source_table')}"
         try:
             mt, inv = _validate_and_resolve_type(conn, plan_target, plan_types, table)
@@ -697,12 +748,19 @@ def _build_spec(t: dict, plan: dict) -> dict:
     if t.get("source_compression"):
         spec["source"]["compression"] = t["source_compression"]
     target_location = t.get("target_location") or ""
+    if (not target_location and spec["target"]["type"] == "s3_iceberg"
+            and plan.get("target_location")):
+        target_location = f"{plan['target_location'].rstrip('/')}/{t['target_table']}/"
     if not target_location and spec["target"]["type"] == "s3_iceberg":
         src_loc = spec["source"]["location"].rstrip("/")
         base = src_loc.rsplit("/", 1)[0] if "/" in src_loc else src_loc
         target_location = f"{base}/{t['target_table']}/"
     if target_location:
         spec["target"]["location"] = target_location
+    # Iceberg on S3: if the engine has to create the target database, it uses
+    # the plan's target S3 path as the database location.
+    if spec["target"]["type"] == "s3_iceberg" and plan.get("target_location"):
+        spec["target"]["database_location"] = plan["target_location"]
     if t.get("target_bucket_arn"):
         spec["target"]["table_bucket_arn"] = t["target_bucket_arn"]
     elif plan.get("table_bucket_arn"):
@@ -799,10 +857,11 @@ def _build_spec(t: dict, plan: dict) -> dict:
     return spec
 
 
-def _validate_spec(spec: dict, table_row: dict) -> str | None:
+def _validate_spec(spec: dict, table_row: dict, plan: dict | None = None) -> str | None:
     """Validate a spec before submission to the engine.
 
-    Returns an error message string if invalid, or None if OK.
+    Returns an error message string if invalid, or None if OK. ``plan`` is the
+    plan row; it supplies plan-level settings such as ``target_prefix``.
     """
     src = spec.get("source", {})
     tgt = spec.get("target", {})
@@ -833,6 +892,27 @@ def _validate_spec(spec: dict, table_row: dict) -> str | None:
     # S3 Iceberg requires a target location
     if tgt.get("type") == "s3_iceberg" and not tgt.get("location"):
         return "Iceberg on S3 target requires a location."
+
+    # Iceberg on S3: the plan must name the target database and S3 path.
+    if tgt.get("type") == "s3_iceberg":
+        missing = [label for key, label in (("target_database", "target database"),
+                                            ("target_location", "target S3 path"))
+                   if not ((plan or {}).get(key) or "").strip()]
+        if missing:
+            return (f"The plan has no {' and no '.join(missing)}. Iceberg on S3 plans "
+                    f"require both; edit the plan to set them, then submit again.")
+
+    # Iceberg on S3: a target in the same database as the source needs a table
+    # prefix, otherwise the target table would collide with the source table.
+    if (tgt.get("type") == "s3_iceberg"
+            and str(src.get("database", "")).lower() == str(tgt.get("database", "")).lower()
+            and not ((plan or {}).get("target_prefix") or "").strip()):
+        return (
+            f"Source and target are both in database '{tgt.get('database')}', "
+            f"so the plan must set a target table prefix. Without one, the target "
+            f"table '{tgt.get('table_name')}' would clash with the source table "
+            f"'{src.get('table_name')}'. Set a target table prefix on the plan, "
+            f"or set a different target database, then submit again.")
 
     # Strategy type must be valid
     valid_types = ("rewrite", "incremental", "morph", "add_files", "s3tables_managed")
@@ -874,7 +954,7 @@ def execute_plan(plan_id: str) -> Optional[MigrationPlan]:
     """Execute a staged plan: submit specs to the engine, capture pipeline IDs."""
 
     conn = get_conn()
-    p = _fetchone(conn, "SELECT id, status, target, table_bucket_arn, execution_engine FROM migration_plans WHERE id=?", (plan_id,))
+    p = _fetchone(conn, "SELECT id, status, target, table_bucket_arn, execution_engine, target_location, target_prefix, target_database FROM migration_plans WHERE id=?", (plan_id,))
     if not p or p["status"] not in ("staged",):
         conn.close()
         return None
@@ -888,7 +968,7 @@ def execute_plan(plan_id: str) -> Optional[MigrationPlan]:
         spec = _build_spec(t, p)
 
         # Pre-submission validation: catch fatal gaps before sending to the engine
-        validation_err = _validate_spec(spec, t)
+        validation_err = _validate_spec(spec, t, p)
         if validation_err:
             err = f"{t['source_database']}.{t['source_table']}: {validation_err}"
             errors.append(err)
@@ -1295,7 +1375,7 @@ def resume_plan(plan_id: str) -> Optional[MigrationPlan]:
                 continue
         # Pipeline doesn't exist — re-submit the spec
         spec = _build_spec(t, p)
-        validation_err = _validate_spec(spec, t)
+        validation_err = _validate_spec(spec, t, p)
         if validation_err:
             failures.append(f"{label}: {validation_err}")
             continue
@@ -1501,10 +1581,10 @@ def retry_table(plan_id: str, source_db: str, source_table: str) -> Optional[Mig
     full_t = _fetchone(conn,
         "SELECT * FROM plan_tables WHERE plan_id=? AND source_database=? AND source_table=?",
         (plan_id, source_db, source_table))
-    p = _fetchone(conn, "SELECT target, table_bucket_arn, execution_engine FROM migration_plans WHERE id=?", (plan_id,))
+    p = _fetchone(conn, "SELECT target, table_bucket_arn, execution_engine, target_location, target_prefix, target_database FROM migration_plans WHERE id=?", (plan_id,))
 
     spec = _build_spec(full_t, p)
-    validation_err = _validate_spec(spec, full_t)
+    validation_err = _validate_spec(spec, full_t, p)
     if validation_err:
         _run_sql(conn,
             "UPDATE plan_tables SET status='failed', error_message=? "

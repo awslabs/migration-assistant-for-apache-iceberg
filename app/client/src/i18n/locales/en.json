@@ -376,6 +376,9 @@
       "s3tables_managed_desc": "S3 Tables managed migration of Parquet tables directly into Amazon S3 Tables. S3 Tables plans and runs the migration; you review the compatibility report and approve before initating the migration and the cutover.",
       "s3tables_managed_target_note": "Only available with the Amazon S3 Tables target.",
       "s3_tables_swap_note": "Not available with Amazon S3 Tables target.",
+      "target_destination_desc": "Tables added to this plan are written here. For Iceberg on S3, the target database and target S3 path are required; the table prefix is optional. Each table is created at <path>/<table name>/. If the target database does not exist, the pipeline creates it at that path. A target in the same database as the source requires a table prefix, or the pipeline fails. For S3 Tables, leave the database empty to use the source database.",
+      "target_prefix_placeholder": "Optional",
+      "target_database_placeholder": "Same as source database",
       "swap_tables_desc": "When enabled, the original table is dropped and the Iceberg table is renamed to take its place. When disabled, both tables coexist.",
       "target_s3_iceberg_desc": "Self-managed Iceberg tables stored in your S3 General-Purpose buckets",
       "target_s3_tables_desc": "Fully managed Iceberg tables with automatic compaction, snapshot management, and optimized performance."
@@ -397,8 +400,18 @@
       "recommended": "Recommended",
       "rewrite": "Rewrite",
       "s3_table_bucket_arn": "S3 Table Bucket ARN *",
+      "target_destination": "Target destination",
+      "target_database": "Target database",
+      "target_prefix": "Target table prefix",
+      "target_location": "Target S3 path",
       "target": "Target",
       "target_locked": "Target cannot be changed after plan creation."
+    },
+    "errors": {
+      "target_database_required": "Target database is required for Iceberg on S3.",
+      "target_location_required": "Target S3 path is required for Iceberg on S3.",
+      "target_location_invalid": "Enter an S3 path such as s3://my-bucket/warehouse, with no spaces.",
+      "identifier_invalid": "Use only letters, digits and underscores."
     }
   },
   "detail": {

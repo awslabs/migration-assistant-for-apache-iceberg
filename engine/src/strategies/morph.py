@@ -71,6 +71,16 @@ def _fetch_glue_schema(database: str, table_name: str,
     }
 
 
+def _glue_region(pipeline: dict) -> str:
+    """Region of the Glue catalog holding the target table.
+
+    Matches ensure_glue_database(), which creates the target database in
+    ``target_region``; falls back to the source region.
+    """
+    return (pipeline.get("target_region") or pipeline.get("source_region")
+            or "us-east-1")
+
+
 class MorphStrategy(MigrationStrategy):
 
     # Track which pipelines have an active background thread
@@ -1139,12 +1149,14 @@ class MorphStrategy(MigrationStrategy):
         Glue columns (required by Athena).
         """
         pid = pipeline["id"]
+        # Errors propagate: the callers mark the batch failed. Swallowing them
+        # here let a pipeline finish "completed" with no table in Glue.
         try:
             metadata_location = self._find_latest_metadata(source_location, pipeline)
             if not metadata_location:
-                log.warning("Pipeline %s: no Iceberg metadata found at %s",
-                            pid[:8], source_location)
-                return
+                raise ValueError(
+                    f"XTable reported success but no Iceberg metadata "
+                    f"(*.metadata.json) was found under {source_location.rstrip('/')}/metadata/")
 
             # If metadata file is UUID-named, copy it to vN.metadata.json for Athena compat
             metadata_location = self._ensure_athena_compatible_metadata(
@@ -1154,8 +1166,7 @@ class MorphStrategy(MigrationStrategy):
             columns = self._read_columns_from_metadata(metadata_location, pipeline)
 
             import boto3
-            region = pipeline.get("source_region", "us-east-1")
-            glue = boto3.client("glue", region_name=region)
+            glue = boto3.client("glue", region_name=_glue_region(pipeline))
 
             table_input = {
                 "Name": table_name,
@@ -1185,8 +1196,9 @@ class MorphStrategy(MigrationStrategy):
                          pid[:8], database, table_name)
 
         except Exception as e:
-            log.error("Pipeline %s: failed to register Iceberg table: %s", pid[:8], e)
-            # Non-fatal — table can be registered manually
+            log.error("Pipeline %s: failed to register Iceberg table %s.%s: %s",
+                      pid[:8], database, table_name, e)
+            raise
 
     def _update_iceberg_metadata_pointer(self, pipeline: dict, source_location: str,
                                          database: str, table_name: str):
@@ -1195,7 +1207,9 @@ class MorphStrategy(MigrationStrategy):
         try:
             metadata_location = self._find_latest_metadata(source_location, pipeline)
             if not metadata_location:
-                return
+                raise ValueError(
+                    f"No Iceberg metadata (*.metadata.json) found under "
+                    f"{source_location.rstrip('/')}/metadata/ after XTable sync")
 
             # Ensure Athena compatibility
             metadata_location = self._ensure_athena_compatible_metadata(
@@ -1205,8 +1219,7 @@ class MorphStrategy(MigrationStrategy):
             columns = self._read_columns_from_metadata(metadata_location, pipeline)
 
             import boto3
-            region = pipeline.get("source_region", "us-east-1")
-            glue = boto3.client("glue", region_name=region)
+            glue = boto3.client("glue", region_name=_glue_region(pipeline))
 
             glue.update_table(
                 DatabaseName=database,
@@ -1228,7 +1241,9 @@ class MorphStrategy(MigrationStrategy):
             log.info("Pipeline %s: updated metadata_location for %s.%s",
                      pid[:8], database, table_name)
         except Exception as e:
-            log.warning("Pipeline %s: failed to update metadata pointer: %s", pid[:8], e)
+            log.error("Pipeline %s: failed to update metadata pointer for %s.%s: %s",
+                      pid[:8], database, table_name, e)
+            raise
 
     def _read_columns_from_metadata(self, metadata_location: str, pipeline: dict) -> list[dict]:
         """Read column definitions from an Iceberg metadata.json file on S3."""

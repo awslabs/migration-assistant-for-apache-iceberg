@@ -43,12 +43,14 @@ export interface MigrationPlan {
   status: PlanStatus; target: string; migration_types: string[]
   execution_engine: string; swap_tables: boolean
   table_bucket_arn: string
+  target_prefix: string; target_database: string; target_location: string
   owners: string[]; created_at: string; created_by: string
 }
 export interface CreatePlanRequest {
   name: string; description: string; target: string; migration_types: string[]
   execution_engine: string; swap_tables: boolean
   table_bucket_arn: string
+  target_prefix?: string; target_database?: string; target_location?: string
   owners: string[]
 }
 export interface UserInfo { username: string; name: string; role: UserRole }

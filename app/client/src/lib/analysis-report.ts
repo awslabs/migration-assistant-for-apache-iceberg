@@ -125,6 +125,9 @@ export function buildMarkdownReport(
   lines.push(`- **Execution engine:** ${plan.execution_engine}`)
   lines.push(`- **Swap tables:** ${plan.swap_tables ? 'Yes' : 'No'}`)
   if (plan.table_bucket_arn) lines.push(`- **Table bucket ARN:** ${plan.table_bucket_arn}`)
+  if (plan.target_database) lines.push(`- **Target database:** ${plan.target_database}`)
+  if (plan.target_prefix) lines.push(`- **Target table prefix:** ${plan.target_prefix}`)
+  if (plan.target_location) lines.push(`- **Target S3 path:** ${plan.target_location}`)
   lines.push(`- **Status:** ${plan.status}`)
   lines.push('')
 
