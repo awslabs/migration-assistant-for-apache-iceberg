@@ -95,6 +95,60 @@ def _declared_column_order(spark, spec: dict) -> list[str]:
         return []
 
 
+_FORMAT_PARAM_KEYS = {"table_type", "spark.sql.sources.provider",
+                      "classification"}
+_FORMAT_ROW_KEYS = {"serde library", "inputformat", "outputformat"}
+
+
+def _format_signature(rows) -> str:
+    """Collect only the DESCRIBE FORMATTED fields that identify a format.
+
+    Location, database, table name, column names and the serialized schema
+    parameter are excluded: a plain Parquet table stored under an
+    ``s3://.../iceberg/...`` prefix (or with a column called ``orc_id``) must
+    not be classified from those. Rows are (col_name, data_type, comment).
+    """
+    parts = []
+    in_table_params = False
+    for r in rows:
+        key = (r[0] or "").strip().rstrip(":").lower()
+        value = (r[1] or "").strip()
+        if key in _FORMAT_ROW_KEYS:
+            parts.append(value.lower())
+        if key == "table parameters":
+            in_table_params = True
+            continue
+        if in_table_params:
+            if key:  # next section header or field ends the parameter block
+                in_table_params = False
+            elif value.lower() in _FORMAT_PARAM_KEYS:
+                parts.append((r[2] or "").strip().lower())
+    return " ".join(parts)
+
+
+def _classify_format(rows) -> str:
+    """Classify the table format from DESCRIBE FORMATTED rows ('' if unknown)."""
+    sig = _format_signature(rows)
+    # Detection order mirrors source_service.py's heuristics.
+    if "iceberg" in sig:
+        return "iceberg"
+    if "delta" in sig or "symlinktextinputformat" in sig:
+        return "delta"
+    if "hudi" in sig or "hoodie" in sig:
+        return "hudi"
+    if _re.search(r"(^|[^a-z])orc", sig):
+        return "orc"
+    if "avro" in sig:
+        return "avro"
+    if "json" in sig:
+        return "json"
+    if "csv" in sig:
+        return "csv"
+    if "parquet" in sig:
+        return "parquet"
+    return ""
+
+
 def _detect_format_from_catalog(spark, spec: dict) -> str:
     """Detect the actual table format from the Hive/Glue catalog registration.
 
@@ -107,27 +161,7 @@ def _detect_format_from_catalog(spark, spec: dict) -> str:
     try:
         ref = build_source_table_name(spec)
         rows = spark.sql(f"DESCRIBE FORMATTED {ref}").collect()
-        text = " ".join(r[1] or "" for r in rows).lower()
-        params_text = " ".join((r[2] or "") for r in rows).lower()
-        combined = text + " " + params_text
-
-        # Detection order mirrors source_service.py's heuristics.
-        if "iceberg" in combined:
-            return "iceberg"
-        if "delta" in combined or "symlinktextinputformat" in combined:
-            return "delta"
-        if "hudi" in combined:
-            return "hudi"
-        if "orc" in combined:
-            return "orc"
-        if "avro" in combined:
-            return "avro"
-        if "json" in combined:
-            return "json"
-        if "csv" in combined or "opencsv" in combined:
-            return "csv"
-        if "parquet" in combined:
-            return "parquet"
+        return _classify_format(rows)
     except Exception as e:
         print(f"Warning: catalog format detection failed ({e}); "
               f"trusting spec's declared format")
