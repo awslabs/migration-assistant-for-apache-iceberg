@@ -1177,9 +1177,28 @@ Resources:
               !Split
                 - ","
                 - !Sub
-                    - "arn:aws:s3:::${buckets},arn:aws:s3:::${objects}"
+                    - "arn:aws:s3:::${buckets},arn:aws:s3:::${objects}/*"
                     - buckets: !Join [",arn:aws:s3:::", !Ref SourceBucketNames]
                       objects: !Join ["/*,arn:aws:s3:::", !Ref SourceBucketNames]
+            Condition:
+              !If
+                - HasSourceAccounts
+                - StringEquals:
+                    "aws:ResourceAccount": !Ref SourceAccountIds
+                - !Ref "AWS::NoValue"
+          # Morph (Hudi/Delta) clears stale XTable metadata before a full conversion and
+          # writes an Athena-compatible v1.metadata.json copy in the source table's
+          # metadata/ directory. Scoped to metadata/ keys only.
+          - Sid: SourceIcebergMetadataWrite
+            Effect: Allow
+            Action: [s3:PutObject, s3:DeleteObject]
+            Resource:
+              !Split
+                - ","
+                - !Sub
+                    - "arn:aws:s3:::${metaRoot}/metadata/*,arn:aws:s3:::${metaNested}/*/metadata/*"
+                    - metaRoot: !Join ["/metadata/*,arn:aws:s3:::", !Ref SourceBucketNames]
+                      metaNested: !Join ["/*/metadata/*,arn:aws:s3:::", !Ref SourceBucketNames]
             Condition:
               !If
                 - HasSourceAccounts
@@ -1417,7 +1436,8 @@ Resources:
   #
   # Minimal permission set for this role:
   #   s3:GetObject, s3:ListBucket, s3:HeadObject          (source read)
-  #   s3:GetObject, s3:PutObject, s3:DeleteObject, s3:ListBucket (target write)
+  #   s3:PutObject, s3:DeleteObject on <source>/**/metadata/*  (Iceberg metadata,
+  #                                    written into the source table directory)
   #   glue: Get* + CreateTable/UpdateTable/DeleteTable    (target catalog)
   # ─────────────────────────────────────────────────────────────────────
   XTableDataAccessPolicy:
@@ -1463,9 +1483,28 @@ Resources:
               !Split
                 - ","
                 - !Sub
-                    - "arn:aws:s3:::${buckets},arn:aws:s3:::${objects}"
+                    - "arn:aws:s3:::${buckets},arn:aws:s3:::${objects}/*"
                     - buckets: !Join [",arn:aws:s3:::", !Ref SourceBucketNames]
                       objects: !Join ["/*,arn:aws:s3:::", !Ref SourceBucketNames]
+            Condition:
+              !If
+                - HasSourceAccounts
+                - StringEquals:
+                    "aws:ResourceAccount": !Ref SourceAccountIds
+                - !Ref "AWS::NoValue"
+          # XTable writes the Iceberg metadata (metadata/*.metadata.json, manifests,
+          # version-hint.text) into the SOURCE table's own metadata/ directory, so the
+          # Lambda needs write access there. Scoped to metadata/ keys only.
+          - Sid: SourceIcebergMetadataWrite
+            Effect: Allow
+            Action: [s3:PutObject, s3:DeleteObject, s3:AbortMultipartUpload]
+            Resource:
+              !Split
+                - ","
+                - !Sub
+                    - "arn:aws:s3:::${metaRoot}/metadata/*,arn:aws:s3:::${metaNested}/*/metadata/*"
+                    - metaRoot: !Join ["/metadata/*,arn:aws:s3:::", !Ref SourceBucketNames]
+                      metaNested: !Join ["/*/metadata/*,arn:aws:s3:::", !Ref SourceBucketNames]
             Condition:
               !If
                 - HasSourceAccounts

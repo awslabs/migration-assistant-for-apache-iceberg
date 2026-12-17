@@ -91,7 +91,6 @@ SETTINGS_REGISTRY = [
     # Engine
     {"key": "ENGINE_URL", "label": "Engine URL", "default": "http://localhost:8001", "group": "Engine", "description": "URL of the migration engine"},
     {"key": "AGENT_URL", "label": "AI Agent ARN/URL", "default": "http://localhost:8080/invocations", "group": "Engine", "description": "AgentCore runtime ARN (arn:aws:bedrock-agentcore:...) or local URL for dev"},
-    {"key": "APP_TARGET_PREFIX", "label": "Target Table Prefix", "default": "ima__", "group": "Engine", "description": "Prefix for target Iceberg table names"},
     # Reconciler
     {"key": "ENGINE_RECONCILE_INTERVAL_SECONDS", "label": "Reconcile Interval (seconds)", "default": "30", "group": "Reconciler", "description": "How often the reconcile loop checks running pipelines"},
     {"key": "ENGINE_MAX_RUNNING_PIPELINES", "label": "Max Running Pipelines", "default": "200", "group": "Reconciler", "description": "Maximum pipelines running at once; extra pipelines wait as queued. Keep below your EMR Serverless and Athena concurrency quotas"},

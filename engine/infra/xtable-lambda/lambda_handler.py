@@ -46,6 +46,48 @@ XTABLE_JAR = "/opt/xtable/xtable-utilities-bundled.jar"
 
 JAVA_BIN = "/usr/lib/jvm/java-11/bin/java"
 
+# AWS variables forwarded to the Java process (credentials from the Lambda
+# execution role, plus region). Everything else in the environment is withheld.
+_FORWARDED_ENV = (
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "AWS_REGION",
+    "AWS_DEFAULT_REGION",
+)
+
+# XTable's RunSync logs these when a dataset fails but still exits 0.
+_FAILURE_MARKERS = ("Error running sync", "Exception in thread")
+
+
+def _log_output(label, text, head=4000, tail=8000):
+    """Print captured process output, keeping both the start and the end.
+
+    Keeping only the tail loses the exception type and message at the top of a
+    stack trace, which is the part needed to diagnose a failure.
+    """
+    if not text:
+        print(f"No {label}")
+        return
+    if len(text) <= head + tail:
+        print(f"{label}: {text}")
+    else:
+        print(f"{label} (first {head} chars): {text[:head]}")
+        print(f"... [{len(text) - head - tail} chars omitted] ...")
+        print(f"{label} (last {tail} chars): {text[-tail:]}")
+
+
+def _failure_summary(output):
+    """Return a short, useful error message from XTable output."""
+    lines = output.splitlines()
+    causes = [ln.strip() for ln in lines if ln.startswith("Caused by:")]
+    if causes:
+        return causes[-1][:400]
+    for ln in lines:
+        if any(m in ln for m in _FAILURE_MARKERS):
+            return ln.strip()[:400]
+    return output[-400:]
+
 
 def _build_classpath():
     """Build classpath from bundled jar + all dependency jars in lib/."""
@@ -124,6 +166,15 @@ def handler(event, context):
         "SPARK_LOCAL_IP": "127.0.0.1",
         "HOME": _TMP_DIR,
     }
+    # The Lambda execution role's credentials are delivered only as environment
+    # variables. Java's DefaultAWSCredentialsProviderChain (used by S3A) reads
+    # them from its own environment, so they must be forwarded explicitly.
+    # Without them S3A fails with "Unable to load AWS credentials" and XTable
+    # reports a misleading TableNotFoundException.
+    for _name in _FORWARDED_ENV:
+        _value = os.environ.get(_name)
+        if _value:
+            java_env[_name] = _value
 
     try:
         # Validate paths are within expected directories (defense-in-depth)
@@ -146,9 +197,8 @@ def handler(event, context):
             env=java_env,
         )
 
-        print(f"XTable stdout: {result.stdout[-2000:]}" if result.stdout else "No stdout")
-        if result.stderr:
-            print(f"XTable stderr: {result.stderr[-2000:]}")
+        _log_output("XTable stdout", result.stdout)
+        _log_output("XTable stderr", result.stderr)
 
         if result.returncode != 0:
             error_msg = result.stderr[-500:] or result.stdout[-500:] or "Unknown error"
@@ -161,8 +211,21 @@ def handler(event, context):
                 }
             }
 
-        # XTable may exit 0 but log "Sync failed" — detect this silent failure
+        # XTable may exit 0 but log a failure — detect this silent failure.
+        # RunSync catches per-dataset exceptions, logs "Error running sync" and
+        # still exits 0 (for example when S3 credentials or access are wrong).
         combined_output = (result.stdout or "") + (result.stderr or "")
+        if any(m in combined_output for m in _FAILURE_MARKERS):
+            error_msg = _failure_summary(combined_output)
+            print(f"Detected silent XTable failure: {error_msg}")
+            return {
+                "statusCode": 500,
+                "body": {
+                    "message": f"Conversion failed (silent): {error_msg}",
+                    "table_base_path": table_base_path,
+                    "error": error_msg,
+                }
+            }
         if "Sync failed" in combined_output and "Sync is successful" not in combined_output:
             error_msg = "XTable exited 0 but sync failed. " + (result.stdout[-500:] or result.stderr[-500:])
             print(f"Detected silent XTable failure: {error_msg}")
