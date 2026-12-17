@@ -657,7 +657,7 @@ Resources:
               !Split
                 - ","
                 - !Sub
-                    - "arn:aws:s3:::${buckets},arn:aws:s3:::${objects}"
+                    - "arn:aws:s3:::${buckets},arn:aws:s3:::${objects}/*"
                     - buckets: !Join [",arn:aws:s3:::", !Ref SourceBucketNames]
                       objects: !Join ["/*,arn:aws:s3:::", !Ref SourceBucketNames]
             Condition:
@@ -706,7 +706,7 @@ Resources:
               !Split
                 - ","
                 - !Sub
-                    - "arn:aws:s3:::${buckets},arn:aws:s3:::${objects}"
+                    - "arn:aws:s3:::${buckets},arn:aws:s3:::${objects}/*"
                     - buckets: !Join [",arn:aws:s3:::", !Ref TargetBucketNames]
                       objects: !Join ["/*,arn:aws:s3:::", !Ref TargetBucketNames]
 
@@ -812,7 +812,7 @@ Resources:
               !Split
                 - ","
                 - !Sub
-                    - "arn:aws:s3:::${buckets},arn:aws:s3:::${objects}"
+                    - "arn:aws:s3:::${buckets},arn:aws:s3:::${objects}/*"
                     - buckets: !Join [",arn:aws:s3:::", !Ref SourceBucketNames]
                       objects: !Join ["/*,arn:aws:s3:::", !Ref SourceBucketNames]
             Condition:
@@ -946,7 +946,7 @@ Resources:
               !Split
                 - ","
                 - !Sub
-                    - "arn:aws:s3:::${buckets},arn:aws:s3:::${objects}"
+                    - "arn:aws:s3:::${buckets},arn:aws:s3:::${objects}/*"
                     - buckets: !Join [",arn:aws:s3:::", !Ref SourceBucketNames]
                       objects: !Join ["/*,arn:aws:s3:::", !Ref SourceBucketNames]
             Condition:

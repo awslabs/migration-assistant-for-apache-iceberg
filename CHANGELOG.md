@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The generated S3 data-access policies for EMR (source read, target read and write), the managed S3 Tables migration role and the S3 event tracking role now grant access to the objects in the buckets. Before, the object ARN list left `/*` off the last bucket name, so with a single bucket in `SourceBucketNames` or `TargetBucketNames` the policy named only the bucket and `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject` were never allowed. With several buckets, the last one in the list had no object access.
 - A table can be migrated again after its plan is cancelled, fails or is archived. Before, the old pipeline kept blocking its source, and creating a new pipeline for the same table failed with "Pipeline already exists". Archiving a completed plan now archives its pipelines in the engine.
 - Deleting a plan, or removing a table from a plan, now removes completed pipelines from the engine. Before, the plan was deleted but its completed pipeline stayed behind and blocked the table.
 
