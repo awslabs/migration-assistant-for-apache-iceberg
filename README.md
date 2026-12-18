@@ -148,7 +148,8 @@ The script auto-detects finch/docker, creates ECR repos idempotently, builds all
 1. **Grant data access.** By default every data-plane role is attached to an
    inert `Deny` placeholder policy and cannot read your source or write your
    target buckets. Either pass `SourceBucketNames` / `TargetBucketNames` /
-   `SourceAccountIds` at deploy time so least-privilege policies are generated
+   `SourceAccountIds` at deploy time (with `deploy.sh`: `--source-buckets`,
+   `--target-buckets`, `--source-accounts`) so least-privilege policies are generated
    for you, or replace each placeholder policy (`${ENV}-agent-data-access`,
    `${ENV}-engine-data-access`, `${ENV}-tracking-data-access`,
    `${ENV}-emr-data-access`, `${ENV}-xtable-data-access`) with the grants listed

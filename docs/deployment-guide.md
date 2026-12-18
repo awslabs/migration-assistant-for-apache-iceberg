@@ -176,6 +176,21 @@ aws cloudformation deploy \
 > policies ship as an inert `Deny` placeholder (safe default — migrations will
 > not work until you grant access per §10). The same `SourceBucketNames` /
 > `SourceAccountIds` parameters are also accepted by the **agent** stack (§9.1).
+>
+> If you deploy with `deploy.sh`, pass them as options instead (all optional,
+> comma-separated):
+>
+> ```bash
+> ./deploy.sh --source-buckets my-source-bucket-a,my-source-bucket-b \
+>             --target-buckets my-iceberg-target-bucket \
+>             --source-accounts 111122223333
+> ```
+>
+> `--source-buckets` and `--source-accounts` apply to the engine and agent
+> stacks; `--target-buckets` applies to the engine stack only. A later
+> `deploy.sh` run that omits an option resets that parameter to empty (inert
+> placeholder policy). The script warns when this would change an existing
+> stack, so pass the options on every engine or agent deploy.
 
 
 ## 7. Upload Spark Scripts
