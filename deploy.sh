@@ -26,6 +26,7 @@
 #   --target-buckets c             # Target S3 buckets to READ/WRITE (engine)
 #   --source-accounts 111122223333 # Account IDs owning the source data (engine
 #                                    + agent), used as an aws:ResourceAccount guard
+# Values must not contain '/': whole bucket names only (S3 prefixes unsupported).
 # NOTE: a deploy that omits one of these RESETS the matching stack parameter to
 # empty (placeholder policy). Re-pass the values on every engine/agent deploy.
 #
@@ -652,6 +653,13 @@ set_list_option() {
   if [ -z "${!var}" ]; then
     echo "  ✗ ERROR: $opt requires a non-empty value" >&2
     usage; exit 1
+  fi
+  # The stack templates build bucket and object ARNs from whole bucket names, so
+  # an S3 prefix (bucket/prefix/) would yield a policy that grants no usable access.
+  if [[ "${!var}" == */* ]]; then
+    echo "  ✗ ERROR: $opt does not accept a value containing '/' (got '${!var}')." >&2
+    echo "    S3 prefixes are not supported; pass whole bucket names without a prefix." >&2
+    exit 1
   fi
 }
 

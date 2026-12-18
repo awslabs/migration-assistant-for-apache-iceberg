@@ -191,6 +191,10 @@ aws cloudformation deploy \
 > `deploy.sh` run that omits an option resets that parameter to empty (inert
 > placeholder policy). The script warns when this would change an existing
 > stack, so pass the options on every engine or agent deploy.
+>
+> Values must be whole bucket names. `deploy.sh` rejects any value containing
+> `/`, because S3 prefixes (`my-bucket/prefix/`) are not supported by the
+> generated policies.
 
 
 ## 7. Upload Spark Scripts
