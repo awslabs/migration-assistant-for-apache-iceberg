@@ -657,7 +657,7 @@ Resources:
               !Split
                 - ","
                 - !Sub
-                    - "arn:aws:s3:::${buckets},arn:aws:s3:::${objects}"
+                    - "arn:aws:s3:::${buckets},arn:aws:s3:::${objects}/*"
                     - buckets: !Join [",arn:aws:s3:::", !Ref SourceBucketNames]
                       objects: !Join ["/*,arn:aws:s3:::", !Ref SourceBucketNames]
             Condition:
@@ -691,6 +691,9 @@ Resources:
     Condition: HasTargetBuckets
     Properties:
       ManagedPolicyName: !Sub "${EnvironmentName}-emr-target-access"
+      # Do not edit this Description: on AWS::IAM::ManagedPolicy a Description
+      # change forces replacement, which fails with AlreadyExists because
+      # ManagedPolicyName is fixed. PolicyDocument changes update in place.
       Description: >-
         Least-privilege EMR target data-plane access generated from
         TargetBucketNames — read/write on named target buckets only.
@@ -706,9 +709,27 @@ Resources:
               !Split
                 - ","
                 - !Sub
-                    - "arn:aws:s3:::${buckets},arn:aws:s3:::${objects}"
+                    - "arn:aws:s3:::${buckets},arn:aws:s3:::${objects}/*"
                     - buckets: !Join [",arn:aws:s3:::", !Ref TargetBucketNames]
                       objects: !Join ["/*,arn:aws:s3:::", !Ref TargetBucketNames]
+          # Spark's Iceberg Glue catalog commits each write by calling
+          # glue:UpdateTable to move the table's metadata_location pointer.
+          # Read actions are repeated here so this policy works on its own
+          # when no SourceBucketNames are supplied.
+          - Sid: TargetGlueCatalogWrite
+            Effect: Allow
+            Action:
+              - glue:GetDatabase
+              - glue:GetDatabases
+              - glue:GetTable
+              - glue:GetTables
+              - glue:CreateTable
+              - glue:UpdateTable
+              - glue:DeleteTable
+            Resource:
+              - !Sub "arn:aws:glue:${AWS::Region}:${AWS::AccountId}:catalog"
+              - !Sub "arn:aws:glue:${AWS::Region}:${AWS::AccountId}:database/*"
+              - !Sub "arn:aws:glue:${AWS::Region}:${AWS::AccountId}:table/*"
 
   # ═══════════════════════════════════════════════════════════════════
   # MANAGED MIGRATION (AWS S3 Tables Migration API)
@@ -752,6 +773,10 @@ Resources:
                   "s3tables:PutTableData",
                   "s3tables:GetTableMetadataLocation",
                   "s3tables:UpdateTableMetadataLocation",
+                  # Required by the migration service when it creates the
+                  # destination table (AWS "Setting up table migration",
+                  # Required permissions > Destination table).
+                  "s3tables:PutTableMaintenanceConfiguration",
                 ]
                 Resource:
                   - !Sub "arn:aws:s3tables:${AWS::Region}:${AWS::AccountId}:bucket/*"
@@ -812,7 +837,7 @@ Resources:
               !Split
                 - ","
                 - !Sub
-                    - "arn:aws:s3:::${buckets},arn:aws:s3:::${objects}"
+                    - "arn:aws:s3:::${buckets},arn:aws:s3:::${objects}/*"
                     - buckets: !Join [",arn:aws:s3:::", !Ref SourceBucketNames]
                       objects: !Join ["/*,arn:aws:s3:::", !Ref SourceBucketNames]
             Condition:
@@ -835,6 +860,9 @@ Resources:
               - glue:GetPartition
               - glue:GetPartitions
               - glue:BatchGetPartition
+              # Listed by AWS as required source-metadata access for the
+              # migration role.
+              - glue:GetColumnStatisticsForPartition
             Resource:
               - !Sub "arn:aws:glue:${AWS::Region}:${AWS::AccountId}:catalog"
               - !Sub "arn:aws:glue:${AWS::Region}:${AWS::AccountId}:database/*"
@@ -946,7 +974,7 @@ Resources:
               !Split
                 - ","
                 - !Sub
-                    - "arn:aws:s3:::${buckets},arn:aws:s3:::${objects}"
+                    - "arn:aws:s3:::${buckets},arn:aws:s3:::${objects}/*"
                     - buckets: !Join [",arn:aws:s3:::", !Ref SourceBucketNames]
                       objects: !Join ["/*,arn:aws:s3:::", !Ref SourceBucketNames]
             Condition:
@@ -1031,6 +1059,50 @@ Resources:
               # Managed Migration creates the target namespace if it is missing.
               - Effect: Allow
                 Action: [s3tables:GetNamespace, s3tables:CreateNamespace]
+                Resource: !Sub "arn:aws:s3tables:${AWS::Region}:${AWS::AccountId}:bucket/*"
+        - PolicyName: S3TablesMigrationApi
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              # Managed Migration lifecycle calls made by the engine
+              # (engine/src/engines/s3tables_migration.py). StartTableMigration
+              # is authorized on the table bucket; Sync/Get/Update/Complete on
+              # the table (bucket/<name>/table/<id>), ListTableMigrations on
+              # either. bucket/* matches both ARN forms in this account/region.
+              - Effect: Allow
+                Action:
+                  - s3tables:StartTableMigration
+                  - s3tables:SyncTableMigration
+                  - s3tables:GetTableMigration
+                  - s3tables:ListTableMigrations
+                  - s3tables:UpdateTableMigration
+                  - s3tables:CompleteTableMigration
+                Resource: !Sub "arn:aws:s3tables:${AWS::Region}:${AWS::AccountId}:bucket/*"
+        - PolicyName: S3TablesAthenaQuery
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              # Validation queries S3 Tables targets through Athena as
+              # "s3tablescatalog/<bucket>"."<namespace>"."<table>". With the
+              # IAM-mode analytics integration, Athena resolves the federated
+              # Glue catalog with the caller's credentials. Without GetCatalog
+              # on catalog/s3tablescatalog[/*] it reports CATALOG_NOT_FOUND.
+              # GetDatabase/GetTable on a federated table are also authorized
+              # against the catalog ARNs.
+              - Sid: GlueS3TablesCatalogRead
+                Effect: Allow
+                Action: [glue:GetCatalog, glue:GetCatalogs, glue:GetDatabase, glue:GetDatabases, glue:GetTable, glue:GetTables]
+                Resource:
+                  - !Sub "arn:aws:glue:${AWS::Region}:${AWS::AccountId}:catalog"
+                  - !Sub "arn:aws:glue:${AWS::Region}:${AWS::AccountId}:catalog/s3tablescatalog"
+                  - !Sub "arn:aws:glue:${AWS::Region}:${AWS::AccountId}:catalog/s3tablescatalog/*"
+                  - !Sub "arn:aws:glue:${AWS::Region}:${AWS::AccountId}:database/s3tablescatalog/*"
+                  - !Sub "arn:aws:glue:${AWS::Region}:${AWS::AccountId}:table/s3tablescatalog/*"
+              # Athena then reads the table's metadata and data from S3 Tables
+              # with the caller's credentials (read-only).
+              - Sid: S3TablesRead
+                Effect: Allow
+                Action: [s3tables:GetTableBucket, s3tables:GetNamespace, s3tables:GetTable, s3tables:GetTableMetadataLocation, s3tables:GetTableData]
                 Resource: !Sub "arn:aws:s3tables:${AWS::Region}:${AWS::AccountId}:bucket/*"
         - PolicyName: S3TablesMigrationPassRole
           PolicyDocument:
@@ -1128,8 +1200,10 @@ Resources:
   #   s3:GetObject, s3:ListBucket, s3:GetBucketLocation, s3:HeadObject  (source)
   #   s3:GetBucketNotification, s3:PutBucketNotification               (tracker)
   #   glue: Get* + CreateTable/UpdateTable/DeleteTable/CreateDatabase  (catalog)
-  # No source-data WRITE and no target-object writes are required by the
-  # engine itself (EMR/Athena perform data movement).
+  #   s3:GetObject, s3:PutObject, s3:DeleteObject, s3:ListBucket,
+  #   s3:GetBucketLocation                                             (target)
+  # The engine needs no source-data WRITE. It needs target bucket access
+  # because it creates target tables through Athena with its own credentials.
   # ─────────────────────────────────────────────────────────────────────
   EngineDataAccessPolicy:
     Type: AWS::IAM::ManagedPolicy
@@ -1154,8 +1228,9 @@ Resources:
 
   # Generated least-privilege engine data-plane policy — source read,
   # S3 event-notification configuration on named source buckets (to wire the
-  # tracker), and scoped Glue catalog read/register. No source-data or target
-  # writes (EMR/Athena perform data movement).
+  # tracker), and scoped Glue catalog read/register. No source-data writes
+  # (EMR/Athena perform data movement). Target bucket access is granted by
+  # EngineTargetDataAccessPolicy when TargetBucketNames is supplied.
   EngineDataAccessGrantPolicy:
     Type: AWS::IAM::ManagedPolicy
     Condition: HasSourceBuckets
@@ -1223,6 +1298,35 @@ Resources:
               - !Sub "arn:aws:glue:${AWS::Region}:${AWS::AccountId}:catalog"
               - !Sub "arn:aws:glue:${AWS::Region}:${AWS::AccountId}:database/*"
               - !Sub "arn:aws:glue:${AWS::Region}:${AWS::AccountId}:table/*"
+
+  # Target bucket access for the engine task role, generated only when
+  # TargetBucketNames is supplied. The engine creates target tables through
+  # Athena using its own credentials, and Athena checks the caller's S3
+  # permissions on the table LOCATION (s3:ListBucket, s3:GetBucketLocation,
+  # s3:PutObject), so the engine needs the same target access as EMR.
+  EngineTargetDataAccessPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Condition: HasTargetBuckets
+    Properties:
+      ManagedPolicyName: !Sub "${EnvironmentName}-engine-target-access"
+      Description: >-
+        Least-privilege engine target data-plane access generated from
+        TargetBucketNames - read/write on named target buckets only.
+      Roles:
+        - !Ref EngineTaskRole
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: TargetDataReadWrite
+            Effect: Allow
+            Action: [s3:GetObject, s3:PutObject, s3:DeleteObject, s3:ListBucket, s3:GetBucketLocation]
+            Resource:
+              !Split
+                - ","
+                - !Sub
+                    - "arn:aws:s3:::${buckets},arn:aws:s3:::${objects}/*"
+                    - buckets: !Join [",arn:aws:s3:::", !Ref TargetBucketNames]
+                      objects: !Join ["/*,arn:aws:s3:::", !Ref TargetBucketNames]
 
   # ═══════════════════════════════════════════════════════════════════
   # ECS FARGATE — ENGINE

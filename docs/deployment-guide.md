@@ -176,6 +176,25 @@ aws cloudformation deploy \
 > policies ship as an inert `Deny` placeholder (safe default — migrations will
 > not work until you grant access per §10). The same `SourceBucketNames` /
 > `SourceAccountIds` parameters are also accepted by the **agent** stack (§9.1).
+>
+> If you deploy with `deploy.sh`, pass them as options instead (all optional,
+> comma-separated):
+>
+> ```bash
+> ./deploy.sh --source-buckets my-source-bucket-a,my-source-bucket-b \
+>             --target-buckets my-iceberg-target-bucket \
+>             --source-accounts 111122223333
+> ```
+>
+> `--source-buckets` and `--source-accounts` apply to the engine and agent
+> stacks; `--target-buckets` applies to the engine stack only. A later
+> `deploy.sh` run that omits an option resets that parameter to empty (inert
+> placeholder policy). The script warns when this would change an existing
+> stack, so pass the options on every engine or agent deploy.
+>
+> Values must be whole bucket names. `deploy.sh` rejects any value containing
+> `/`, because S3 prefixes (`my-bucket/prefix/`) are not supported by the
+> generated policies.
 
 
 ## 7. Upload Spark Scripts
@@ -601,6 +620,26 @@ Athena/EMR data-movement job. It only applies to pipelines whose source is
   engine gets the bucket as
   `ENGINE_LOGS_BUCKET` / `ENGINE_S3TABLES_REPORTS_BUCKET` automatically, and the
   role already has write access to that prefix.
+- The migration role's **destination permissions** on table buckets in the
+  stack's account and Region: `s3tables:CreateTable`, `GetTable`,
+  `GetTableMetadataLocation`, `UpdateTableMetadataLocation`, `GetTableData`,
+  `PutTableData` and `PutTableMaintenanceConfiguration`, plus namespace and
+  bucket read. These match the AWS
+  [required permissions](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-migrate-setting-up.html)
+  for the migration role. A stack that predates `PutTableMaintenanceConfiguration`
+  fails planning with `destinationPermissions` on the table bucket.
+- The **engine role's** Migration API permissions (`s3tables:StartTableMigration`,
+  `SyncTableMigration`, `GetTableMigration`, `ListTableMigrations`,
+  `UpdateTableMigration`, `CompleteTableMigration`) and `iam:PassRole` on the
+  migration role.
+
+> **Keep the Logs Bucket setting on the stack's bucket.** The reports bucket is
+> derived from the **Logs Bucket** setting, and the migration role can write only
+> to the stack's `LogsBucket` under `migration-reports/`. If the setting names any
+> other bucket (a target bucket, for example), the migration fails with
+> `destinationPermissions` and a **general-purpose** bucket ARN
+> (`arn:aws:s3:::<bucket>`) in the detail, and no reports are written. Set the
+> Logs Bucket back to the `LogsBucket` stack output and start a new migration.
 
 **What you must do:**
 
@@ -611,8 +650,9 @@ Athena/EMR data-movement job. It only applies to pipelines whose source is
    cross-account) to generate the grant, or hand-author
    `${ENV}-s3tables-migration-data-access` with S3 read
    (`s3:GetObject`/`s3:ListBucket`/`s3:GetBucketLocation`) on your source
-   bucket(s) **and** Glue read (`glue:GetDatabase`/`GetTable`/`GetPartitions`) on
-   the source table (Appendix A). The migration's source is a Glue table; a role
+   bucket(s) **and** Glue read (`glue:GetDatabase`/`GetTable`/`GetPartitions`/
+   `GetColumnStatisticsForPartition`) on the source table (Appendix A). The
+   generated policy includes all of these. The migration's source is a Glue table; a role
    with S3 read but no Glue read fails planning with `sourcePermissions`. For a
    Lake Formation-governed database, also add Lake Formation grants for the role.
    If you deployed with a template that predates the Glue statement, update the
@@ -749,8 +789,10 @@ them:
 |---|---|---|
 | `${ENV}-agent-data-access` | `AgentExecutionRole` | agent stack |
 | `${ENV}-engine-data-access` | `EngineTaskRole` | engine stack |
+| `${ENV}-engine-target-access` | `EngineTaskRole` | engine stack (generated only when `--target-buckets` is supplied) |
 | `${ENV}-tracking-data-access` | `TrackingLambdaRole` | engine stack |
 | `${ENV}-emr-data-access` | `EmrExecutionRole` | engine stack |
+| `${ENV}-emr-target-access` | `EmrExecutionRole` | engine stack (generated only when `--target-buckets` is supplied; target S3 read/write and Glue catalog write) |
 | `${ENV}-xtable-data-access` | `XTableLambdaRole` | engine stack (XTable only) |
 
 
@@ -758,6 +800,14 @@ them:
 > already grants read-only own-account Glue catalog access out of the box, so
 > there is nothing to hand-author for it. The examples below are only for the
 > roles that ship as placeholders under Option 2.
+
+> **S3 Tables targets:** `EngineTaskRole` also has in-stack inline policies for
+> S3 Tables that you don't hand-author: `S3TablesMigrationApi` (the Managed
+> Migration API calls) and `S3TablesAthenaQuery` (`glue:GetCatalog` and Glue
+> read on the `s3tablescatalog` federated catalogs, plus read-only S3 Tables
+> access, so validation can query the target through Athena). Validation also
+> requires the table bucket to be integrated with AWS analytics services in the
+> Region. See the User Guide, Section 2.5.
 
 **AI agent** (`${ENV}-agent-data-access`, attached to `AgentExecutionRole`) — read only, catalog + data:
 ```json
@@ -802,10 +852,23 @@ them:
       "Effect": "Allow",
       "Action": ["glue:GetDatabases","glue:GetDatabase","glue:GetTables","glue:GetTable","glue:GetPartitions","glue:CreateTable","glue:UpdateTable","glue:DeleteTable","glue:CreateDatabase"],
       "Resource": ["arn:aws:glue:<REGION>:<ACCOUNT>:catalog","arn:aws:glue:<REGION>:<ACCOUNT>:database/*","arn:aws:glue:<REGION>:<ACCOUNT>:table/*"]
+    },
+    {
+      "Sid": "TargetDataReadWrite",
+      "Effect": "Allow",
+      "Action": ["s3:GetObject","s3:PutObject","s3:DeleteObject","s3:ListBucket","s3:GetBucketLocation"],
+      "Resource": ["arn:aws:s3:::<TARGET_BUCKET>","arn:aws:s3:::<TARGET_BUCKET>/*"]
     }
   ]
 }
 ```
+
+The `TargetDataReadWrite` statement is required because the engine creates
+target tables through Athena using its own credentials, and Athena checks the
+caller's S3 access to the table location. Without it, table creation fails
+with `s3:ListBucket ... no identity-based policy allows the action` on the
+target bucket. When you deploy with `--target-buckets`, this statement is
+generated as the separate `${ENV}-engine-target-access` policy instead.
 
 **S3 tracker Lambda** (`${ENV}-tracking-data-access`, attached to `TrackingLambdaRole`) — source read only:
 ```json
@@ -859,6 +922,13 @@ them:
 }
 ```
 
+The `GlueCatalog` write actions are required, not optional. Spark's Iceberg
+Glue catalog commits every write by calling `glue:UpdateTable` to move the
+table's `metadata_location`, so a role with Glue read only fails with
+`not authorized to perform: glue:UpdateTable`. When you supply
+`TargetBucketNames`, the stack generates the target S3 and Glue write
+statements as `${ENV}-emr-target-access`.
+
 **XTable Lambda** (`${ENV}-xtable-data-access`, attached to `XTableLambdaRole`,
 only if XTable deployed) — same as EMR minus S3 Tables/Lake Formation:
 ```json
@@ -909,7 +979,7 @@ you supply `SourceBucketNames` the stack generates exactly this policy.
     {
       "Sid": "GlueSourceRead",
       "Effect": "Allow",
-      "Action": ["glue:GetDatabase","glue:GetDatabases","glue:GetTable","glue:GetTables","glue:GetPartition","glue:GetPartitions","glue:BatchGetPartition"],
+      "Action": ["glue:GetDatabase","glue:GetDatabases","glue:GetTable","glue:GetTables","glue:GetPartition","glue:GetPartitions","glue:BatchGetPartition","glue:GetColumnStatisticsForPartition"],
       "Resource": ["arn:aws:glue:<REGION>:<ACCOUNT>:catalog","arn:aws:glue:<REGION>:<ACCOUNT>:database/<SOURCE_DB>","arn:aws:glue:<REGION>:<ACCOUNT>:table/<SOURCE_DB>/*"]
     },
     {
