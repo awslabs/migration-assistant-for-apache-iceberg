@@ -250,6 +250,11 @@ def logs_payload() -> dict[str, str]:
 def update_setting(key: str, value: str) -> dict:
     """Update a setting value in the database."""
     from datetime import datetime, timezone
+    # Trim surrounding whitespace. Settings hold ARNs, bucket names and URIs,
+    # where a pasted leading/trailing space is never meaningful but makes AWS
+    # reject the value (e.g. Lambda Invoke's functionName regex).
+    if isinstance(value, str):
+        value = value.strip()
     conn = get_conn()
     _ensure_table(conn)
     now = datetime.now(timezone.utc).isoformat()

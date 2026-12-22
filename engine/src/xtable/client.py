@@ -16,7 +16,9 @@ class XTableClient:
     """Client for invoking the XTable Lambda function."""
 
     def __init__(self, lambda_arn: str = "", region: str = ""):
-        self._arn = lambda_arn or os.getenv("ENGINE_XTABLE_LAMBDA_ARN", "")
+        # Strip whitespace: a pasted ARN with a stray space fails Lambda
+        # Invoke's functionName validation.
+        self._arn = (lambda_arn or os.getenv("ENGINE_XTABLE_LAMBDA_ARN", "")).strip()
         self._region = region or os.getenv(
             "ENGINE_XTABLE_LAMBDA_REGION",
             os.getenv("AWS_DEFAULT_REGION", "us-east-1"))

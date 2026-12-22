@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Settings values are now trimmed of leading and trailing whitespace when saved, and the engine trims the XTable Lambda ARN before invoking it. Before, a pasted value such as ` arn:aws:lambda:...` was stored as typed, and XTable conversions failed with a `ValidationException` on `functionName`.
 - Deploying with `--target-buckets` now also grants the engine task role read and write access to the target buckets, through the new `${ENV}-engine-target-access` policy. Before, only the EMR role received target access, so creating a target table failed with `s3:ListBucket ... no identity-based policy allows the action` on the target bucket, because Athena runs the query with the engine role's credentials.
 - The generated `${ENV}-emr-target-access` policy now grants the EMR execution role Glue catalog write (`glue:CreateTable`, `glue:UpdateTable`, `glue:DeleteTable`, plus the read actions). Before, it granted only Glue read, so Spark jobs failed with `not authorized to perform: glue:UpdateTable` when committing to the target Iceberg table.
 - The engine task role now has the S3 Tables Managed Migration permissions it calls (`s3tables:StartTableMigration`, `SyncTableMigration`, `GetTableMigration`, `ListTableMigrations`, `UpdateTableMigration` and `CompleteTableMigration`) on table buckets in the stack's account and region. Before, S3 Tables migrations failed at start with `not authorized to perform: s3tables:StartTableMigration`.
