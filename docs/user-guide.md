@@ -66,8 +66,8 @@ others.
 | Component | Role (logical id) | Needs access to | When it runs |
 |---|---|---|---|
 | AI assistant | `AgentExecutionRole` | Source bucket (read), Glue catalog (read) | During AI analysis |
-| Engine task | `EngineTaskRole` | Source (read), target (read/write), Glue catalog (read/write) | Creates target tables in-process (incremental/morph setup); orchestration |
-| EMR Serverless | `EmrExecutionRole` | Source (read), target (read/write), Glue catalog | Data-movement jobs (rewrite, incremental batches, add_files) |
+| Engine task | `EngineTaskRole` | Source (read), target (read/write), Glue catalog (read/write); for S3 Tables targets, the `s3tablescatalog` federated catalog and S3 Tables read (granted in-stack) | Creates target tables in-process (incremental/morph setup); orchestration; runs validation queries in Athena |
+| EMR Serverless | `EmrExecutionRole` | Source (read), target (read/write), Glue catalog (read/write; Iceberg commits call `glue:UpdateTable`) | Data-movement jobs (rewrite, incremental batches, add_files) |
 | S3 tracker Lambda | `TrackingLambdaRole` | Source bucket (read) | Ongoing sync — records S3 object events |
 | XTable Lambda | `XTableLambdaRole` | Source (read), target (read/write), Glue catalog | Morph on Hudi/Delta sources (only if XTable deployed) |
 | S3 Tables Migration | `S3TablesMigrationRole` | Source (read), Glue source table (read), Lake Formation grants if governed — S3 Tables actions + reports write are granted in-stack | Managed Migration (assumed by the AWS S3 Tables Migration API) |
@@ -85,9 +85,23 @@ Match the role to the point in the lifecycle that is failing:
 - **Table creation fails** → grant `EngineTaskRole` (it creates the target
   table in-process for incremental and morph).
 - **Data load / EMR job fails on read or write** → grant `EmrExecutionRole`.
+- **Validation of an S3 Tables target fails with `CATALOG_NOT_FOUND`** → check
+  `EngineTaskRole`. Athena runs the validation query with the engine role's
+  credentials and must resolve the `s3tablescatalog/<bucket>` catalog (see
+  Section 2.5).
 - **Managed Migration fails with `sourcePermissions`** → grant
   `S3TablesMigrationRole` read on the source: S3 data **and** the Glue source
   table (plus Lake Formation grants if the database is governed by it).
+- **Managed Migration fails with `destinationPermissions`** → look at the ARN
+  in the detail:
+  - A **general-purpose bucket** (`arn:aws:s3:::<bucket>`) is the reports
+    bucket. Set **Logs Bucket** back to the stack's `LogsBucket`; the migration
+    role can write reports only there.
+  - A **table bucket** (`arn:aws:s3tables:...:bucket/<name>`) means the
+    migration role can't create or write the destination table. Check that the
+    engine stack is current (it grants `s3tables:PutTableMaintenanceConfiguration`),
+    then the table bucket policy, then the bucket's KMS key policy if it uses
+    SSE-KMS.
 - **Ongoing sync never detects changes** → check `TrackingLambdaRole` and that
   the source bucket has the event notification (created automatically per
   pipeline for sync-capable strategies).
@@ -117,6 +131,32 @@ must additionally grant access (bucket policy and/or Lake Formation) to the
 Migration Assistant role ARNs. Register the source with its account id and, if used, the
 cross-account IAM role ARN (Section 5).
 
+### 2.5 S3 Tables targets and Athena
+
+Validation queries an S3 Tables target through Athena as
+`"s3tablescatalog/<table-bucket>"."<namespace>"."<table>"`, using the
+`EngineTaskRole` credentials. Two things must be in place:
+
+- **The table bucket is integrated with AWS analytics services** in the
+  Region, so the `s3tablescatalog` federated catalog exists in Glue. Check with
+  `aws glue get-catalogs --parent-catalog-id s3tablescatalog`. If it is
+  missing, enable the integration from the S3 console (**Table buckets** →
+  **Enable integration**). Managed Migration does not need the integration, so
+  a migration can succeed while validation fails.
+- **The engine role can read the federated catalog.** The engine stack grants
+  this in-stack (the `S3TablesAthenaQuery` inline policy on `EngineTaskRole`):
+  `glue:GetCatalog`, `glue:GetDatabase` and `glue:GetTable` on
+  `catalog/s3tablescatalog/*` and its databases and tables, plus read-only
+  `s3tables:GetTableBucket`, `GetNamespace`, `GetTable`,
+  `GetTableMetadataLocation` and `GetTableData`. Without it, Athena reports
+  `CATALOG_NOT_FOUND` even though the catalog exists, because a catalog the
+  caller can't read looks the same as one that doesn't exist.
+
+If the integration uses Lake Formation, the engine role also needs `DESCRIBE`
+on the `s3tablescatalog/<table-bucket>` catalog and namespace, and `SELECT` on
+the tables (Section 2.3). If the table bucket uses SSE-KMS, it also needs
+`kms:Decrypt` on the bucket's key.
+
 ---
 
 ## 3. Configuration Reference
@@ -143,7 +183,10 @@ Settings are grouped. The ones that matter operationally:
 > Migration compatibility/migration reports (`migration-reports/`). There are no
 > separate output-location, log-URI or reports-bucket settings. A deployed stack
 > already provisions this bucket (the `LogsBucket` stack output) and is wired to
-> it by default.
+> it by default. Leave it on that bucket: the stack's roles can write Athena
+> results, EMR logs and migration reports only there, so pointing it elsewhere
+> (for example at a target bucket) makes Managed Migration fail with
+> `destinationPermissions`.
 
 ### 3.1 Engine
 
@@ -552,6 +595,7 @@ Quick triage for the most common situations.
 | AI analysis errors immediately or times out | `AGENT_URL` unset/wrong, or `AgentExecutionRole` lacks access | Settings → AI Agent ARN; Section 2 |
 | Table creation fails (`CreateTable` / warehouse / access) | `EngineTaskRole` missing IAM or Lake Formation grant | Section 2.1 / 2.3; deployment guide Appendix A |
 | Spark/EMR job fails | Missing EMR config, role access, or scripts not uploaded | Settings → EMR group; the `emr-logs/` prefix of the Logs Bucket for the job's logs |
+| Spark/EMR job fails with `not authorized to perform: glue:UpdateTable` | `EmrExecutionRole` has Glue read but not write; Iceberg commits need `UpdateTable` | Update the engine stack (the generated `${ENV}-emr-target-access` grants it), or add it per deployment guide Appendix A |
 | Pipeline stuck `out_of_sync` and never syncs | Sync interval not yet elapsed, or tracker/Lambda access | Reconciler intervals (Section 3.2); `TrackingLambdaRole` |
 | Only some source tables visible | Lake Formation governs the catalog; role lacks LF grants | Section 2.3 |
 | A table failed mid-load | Job error | Table detail → error message; **Retry** (from scratch) or **Resume from failure** (non-rewrite) |
@@ -559,7 +603,10 @@ Quick triage for the most common situations.
 | Managed Migration table stuck `awaiting_review` | Waiting for operator approval of the compatibility plan | Table detail → plan-review card → **Approve** (Section 8.1) |
 | Managed Migration failed and the message says "no reports were written" | The service failed before planning produced any report, so there is nothing in S3 to open; the failure reason (e.g. `sourcePermissions`) is the whole story | Fix the reason shown, then Retry. If reports are expected but missing after a successful plan, confirm the engine stack is current: its role may still be scoped to an older reports prefix (`migration-reports/*`) |
 | Managed Migration fails immediately with a parameter error | Engine image missing the S3 Tables Migration model, or migration role / reports bucket unset | Deployment Guide §5 and §14 |
+| Managed Migration fails with `destinationPermissions` on `arn:aws:s3:::<bucket>` | **Logs Bucket** setting points at a bucket other than the stack's `LogsBucket`, so the migration role can't write the reports | Section 2.2; Deployment Guide §14 |
+| Managed Migration fails with `destinationPermissions` on a table bucket ARN | Migration role lacks a destination permission (e.g. `s3tables:PutTableMaintenanceConfiguration` on an older stack), or the table bucket policy or KMS key denies it | Section 2.2; the table compatibility report names the bucket |
 | Validation checks show "skipped" | Engine role lacks Glue read (column resolution for V7) | Section 2; grant Glue read to the engine role |
+| S3 Tables validation fails with `CATALOG_NOT_FOUND: Catalog 's3tablescatalog/<bucket>' does not exist` | The table bucket isn't integrated with AWS analytics services in the Region, or `EngineTaskRole` can't read the federated catalog | Section 2.5 |
 
 For anything that isn't behavior you can resolve from the UI/Settings, the
 engine logs and the EMR logs (`emr-logs/` in the Logs Bucket) are the authoritative next stop.
